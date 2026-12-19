@@ -14,13 +14,34 @@ I did all the testing and planning.
 
 - English test menu tool (`tools/translate_testmode.py`)
 - PC shim (`dsound.dll`) to play the Type X `game.exe` on Windows, see "Playing on a PC"
-- Initial template: web patcher (`index.html`), MiSTer core definition (`mister/`), and an empty `patch.py` placeholder for the future CLI patcher
+- Web patcher (`index.html`): the main way to patch the game. Turns the green kill effects red in `game.exe` and bundles the `dsound.dll` shim
+- Red kill effects (`tools/patch_red_effects.py`): the same patch as a command-line tool
 - All game-specific values are placeholders (`[game]`, `[romset]`, etc.) — replace them to start a new project
 - The new-project checklist is in `dev_notes/dev_notes.md`; build history is in the commit log
 
+## Patching the game (web patcher)
+
+The web patcher is the main way to patch Homura. Open `index.html` in a browser (it runs entirely in the page, so you can open the file directly or host it, for example with GitHub Pages).
+
+1. Zip the folder that holds your own `game.exe` and drop the zip on the page. A lone `game.exe` works too.
+2. The page checks `game.exe` by its SHA-256. Only the original, unpatched build is accepted, and anything else is refused.
+3. Download the result: a zip with the patched `game.exe` and the `dsound.dll` shim.
+4. Keep your original `game.exe` somewhere safe, then unzip the download over your game folder.
+
+Nothing is uploaded and no game data is stored in the page: it only applies the edits to the file you supply. The patch turns the green kill glow and kill clouds red; the dark smoke, the player's aura and the bullets are left alone.
+
+Command-line alternative, with the same result (backs the original up to `game.exe.orig`):
+
+```
+python tools/patch_red_effects.py path/to/game_folder
+python tools/patch_red_effects.py path/to/game_folder --restore
+```
+
+If you rebuild the shim, regenerate the page so its embedded `dsound.dll` matches `release/dsound.dll`.
+
 ## Playing on a PC (shim)
 
-**[Download dsound.dll from the latest release](https://github.com/IAmTheChuckster/Homura/releases/latest).** It is a small proxy DLL that lets the Taito Type X `game.exe` run on a normal Windows PC. It contains no game code; it only patches `game.exe`'s imports in memory, and `game.exe` itself is not modified.
+The web patcher above already includes this DLL. To get the shim on its own: **[Download dsound.dll from the latest release](https://github.com/IAmTheChuckster/Homura/releases/latest).** It is a small proxy DLL that lets the Taito Type X `game.exe` run on a normal Windows PC. It contains no game code; it only patches `game.exe`'s imports in memory, and `game.exe` itself is not modified.
 
 1. Download `dsound.dll` from the [Releases page](https://github.com/IAmTheChuckster/Homura/releases/latest) and copy it into the same folder as `game.exe` (the game imports `DSOUND.dll`, so Windows loads the shim instead).
 2. Run `game.exe`. `homura_shim.ini` is created on first run so you can change the settings. Delete it to restore the defaults.

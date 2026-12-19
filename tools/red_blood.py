@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Turn HOMURA's green blood red.
 
-The blood effects are two DXT-compressed sprite sheets in <game>/data/Common:
-hmr_efx01_m0.bin (sprays and splashes) and hmr_efx04_m0.bin (bursts). Every green pixel in
+The blood effects are DXT-compressed sprite sheets in <game>/data/Common:
+hmr_efx01_m0.bin (sprays and splashes), hmr_efx04_m0.bin (bursts) and, for the blood when the
+player is hit, four small green sprites in hmr_efx00_m0.bin (only that region is touched; the
+dark smoke on the same sheet is left alone). Every green pixel in
 those sheets is recoloured to a blood red of the same brightness; only the colour half of the
 affected 4x4 blocks is re-encoded, so alpha and all other blocks stay byte-identical. White
 flashes, orange explosions and rings in the same sheets are left alone.
@@ -18,12 +20,16 @@ written; nothing from it is stored in this repository. No third-party packages a
 import argparse, os, shutil, struct, sys
 import numpy as np
 
-# file -> (lowest green/red ratio that still counts as blood, texture rectangles to skip)
+# file -> (lowest green/red ratio that still counts as blood, texture rectangles to skip,
+#          optional: the only texture rectangles to touch)
 # efx01's orange explosions (bottom left, x 0-150, y 195-252) have yellow cores that look "green".
 # efx04 holds only blood bursts, so its olive-brown pixels (green barely below red) are taken too.
 SETTINGS = {
     "hmr_efx01_m0.bin": (0.88, [(0, 192, 152, 256)]),
     "hmr_efx04_m0.bin": (0.70, []),
+    # the player-hit blood: four green sprites at x 97-159, y 87-99. rlow 1.08 keeps the yellow
+    # feathers and the grey smoke on the same sheet out of it; the rectangle keeps everything else out.
+    "hmr_efx00_m0.bin": (1.08, [], [(92, 80, 164, 104)]),
 }
 FILES = list(SETTINGS)
 WIDTH = 256
@@ -74,13 +80,15 @@ def encode(px):
     return c0, c1, int(sum(int(i) << (2 * k) for k, i in enumerate(idx)))
 
 def recolour(data, name):
-    rlow, skip = SETTINGS[name]
+    rlow, skip, *only = SETTINGS[name]
     out = bytearray(data)
     n = 0
     for off in range(HEADER, len(data) - 15, 16):
         blk = (off - HEADER) // 16
         bx, by = blk % (WIDTH // 4) * 4, blk // (WIDTH // 4) * 4
         if any(x0 <= bx < x1 and y0 <= by < y1 for x0, y0, x1, y1 in skip):
+            continue
+        if only and not any(x0 <= bx < x1 and y0 <= by < y1 for x0, y0, x1, y1 in only[0]):
             continue
         c0, c1, bits = struct.unpack_from("<HHI", data, off + 8)
         pal = palette(c0, c1)

@@ -16,6 +16,7 @@ I did all the testing and planning.
 - PC shim (`dsound.dll`) to play the Type X `game.exe` on Windows, see "Playing on a PC"
 - Web patcher (`index.html`): the main way to patch the game. Turns the green kill effects red in `game.exe` and bundles the `dsound.dll` shim
 - Red kill effects (`tools/patch_red_effects.py`): the same patch as a command-line tool
+- Red blood textures (`tools/red_blood.py`): blood sprays, bursts and the player-hit blood
 - All game-specific values are placeholders (`[game]`, `[romset]`, etc.) — replace them to start a new project
 - The new-project checklist is in `dev_notes/dev_notes.md`; build history is in the commit log
 
@@ -23,21 +24,32 @@ I did all the testing and planning.
 
 The web patcher is the main way to patch Homura. Open `index.html` in a browser (it runs entirely in the page, so you can open the file directly or host it, for example with GitHub Pages).
 
-1. Zip the folder that holds your own `game.exe` and drop the zip on the page. A lone `game.exe` works too.
-2. The page checks `game.exe` by its SHA-256. Only the original, unpatched build is accepted, and anything else is refused.
-3. Download the result: a zip with the patched `game.exe` and the `dsound.dll` shim.
-4. Keep your original `game.exe` somewhere safe, then unzip the download over your game folder.
+1. Zip your whole game folder (the one with `game.exe` and `data`) and drop the zip on the page. A lone `game.exe` works too, but then the blood textures are not patched.
+2. The page checks `game.exe` and the three blood sheets by SHA-256. Only the original, unpatched files are accepted, and anything else is refused or skipped with a note.
+3. Download the result: a zip with the patched `game.exe`, the recoloured blood sheets in `data/Common`, and the `dsound.dll` shim.
+4. Keep your original `game.exe` and `data/Common` sheets somewhere safe, then unzip the download over your game folder.
 
-Nothing is uploaded and no game data is stored in the page: it only applies the edits to the file you supply. The patch turns the green kill glow and kill clouds red; the dark smoke, the player's aura and the bullets are left alone.
+Nothing is uploaded and no game data is stored in the page: it only applies the edits to the files you supply. The patch turns the green kill glow, the kill clouds, the blood sprays and the blood when you are hit red; the dark smoke, the player's aura and the bullets are left alone.
 
-Command-line alternative, with the same result (backs the original up to `game.exe.orig`):
+Command-line alternative for `game.exe` (backs the original up to `game.exe.orig`):
 
 ```
 python tools/patch_red_effects.py path/to/game_folder
 python tools/patch_red_effects.py path/to/game_folder --restore
 ```
 
-If you rebuild the shim, regenerate the page so its embedded `dsound.dll` matches `release/dsound.dll`.
+If you rebuild the shim, update the page so its embedded `dsound.dll` matches `release/dsound.dll`.
+
+### Red blood textures (command line)
+
+The blood sprays, bursts and the blood when the player is hit are drawn from three texture sheets in `data/Common` (`hmr_efx00_m0.bin`, `hmr_efx01_m0.bin`, `hmr_efx04_m0.bin`). The web patcher recolours them for you; `tools/red_blood.py` does the same from the command line, with identical output.
+
+```
+python tools/red_blood.py path/to/game_folder
+python tools/red_blood.py path/to/game_folder --restore
+```
+
+The originals are kept in `data/Common/green_original/`. The dark smoke on the same sheets is left as it is.
 
 ## Playing on a PC (shim)
 

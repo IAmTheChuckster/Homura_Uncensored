@@ -1,7 +1,7 @@
-# Homura
+# Homura Uncensored
 
 **TeknoParrot are a bunch of scammers so don't support them!**<br>
-A gameplay patch for Homura to play on the PC without TeknoParrot<br>
+A gameplay patch for Homura to play on the PC without TeknoParrot and uncensored Blood<br>
 This repository holds only source, tools and notes. **No ROM data is included**; you patch your own legally owned dump.
 
 ## About
@@ -63,11 +63,10 @@ The web patcher above already includes this DLL. To get the shim on its own: **[
 
 - Emulates the JVS I/O board on COM2 (the arcade's input board), driven by XInput pads, generic USB pads and the keyboard. The first connected pad is player 1 whatever slot it is in; `SwapPlayers=1` swaps players.
 - Redirects the `D:\HMR_RANK.dat`, `D:\HMR_SYS.dat` and `D:\income.log` saves into a `save\` folder next to `game.exe`.
-- Runs in a window by default (`Windowed=0` for fullscreen) and blocks the game's cursor and display-mode grabs while windowed.
+- Runs in a window by default (`Windowed=0` for fullscreen: a borderless window over the monitor with the picture kept at its own 4:3 shape and black bars at the sides, whatever the monitor's shape) and blocks the game's cursor and display-mode grabs while windowed.
 - Limits the frame rate (`FrameRate=60`, windowed and fullscreen) because the game has no vsync in a window and otherwise runs too fast.
 - Supports picking a monitor (`Monitor=`).
-- **Screen rotation** (`Rotation=90`): HOMURA is a vertical game that the arcade shows on a sideways monitor, so it draws on its side. `90` stands it upright on a normal landscape screen, `270` turns it the other way, `180` is upside down. **Known issue:** with rotation on, the 3D ground and buildings are drawn wrongly (flat, see-through polygons); leave `Rotation=0` until this is fixed. With `Windowed=0` you get a borderless window over the monitor with the picture centred.
-- **Scanlines** (`Scanlines=1`): dark lines over the picture, with `ScanlineStrength` (0-100), `ScanlineSpacing`, `ScanlineThickness` and `ScanlineDirection`. With rotation on they are drawn at the output's own resolution, so they stay crisp.
+- **Scanlines** (`Scanlines=1`): dark lines over the picture, with `ScanlineStrength` (0-100), `ScanlineSpacing`, `ScanlineThickness` and `ScanlineDirection`. In a window they are drawn on the game's own picture; in fullscreen on a click-through overlay at the screen's own resolution, with a whole number of pixels between the lines, so they stay even on any monitor. `ScanlineThickness` can be at most `ScanlineSpacing` minus 1 (a too-big value is clamped and noted in the log), so raise the spacing for thicker lines. `Scanlines=0` (the default) turns them off.
 
 ### Default controls for the PC
 
@@ -82,7 +81,7 @@ The web patcher above already includes this DLL. To get the shim on its own: **[
 | Service / Test menu | F1 / F2 | unmapped |
 | Quit | Esc | - |
 
-Generic USB pads use button numbers set in the `[Joystick]` section. HOMURA is a vertical (TATE) game, so it draws sideways at 640x480; set `Rotation=90` in `homura_shim.ini` to play it upright. Logging is off by default (no log file is written). Set `Log=1` under `[Debug]` to write `homura_shim.log`, and `LogJVS=1` as well to log the I/O traffic.
+Generic USB pads use button numbers set in the `[Joystick]` section. HOMURA is a vertical (TATE) game, so its picture is drawn sideways at 640x480 (turn the monitor, or use your display driver's rotation). Logging is off by default (no log file is written). Set `Log=1` under `[Debug]` to write `homura_shim.log`, and `LogJVS=1` as well to log the I/O traffic.
 
 ### English test menu
 

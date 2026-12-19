@@ -6,11 +6,12 @@ Everything needed to rebuild the PC shim and the English test menu tool, why the
 
 | Item | State |
 |---|---|
-| PC shim `dsound.dll` | Working: boots, JVS handshake, input, saves, windowed/fullscreen, rotation, scanlines. Committed. |
+| PC shim `dsound.dll` | Working: boots, JVS handshake, input, saves, windowed/fullscreen, scanlines. Committed. |
 | English test menu tool | Working, checked in game for the main menu. Committed. |
 | Web patcher (`index.html`) | Working, the main way to patch: red effects in `game.exe`, recoloured blood sheets, bundles `dsound.dll`. Checked in the browser: its output equals the CLI tool's. |
 | Red effects / blood | Done and approved by the user: blood, kill clouds and the boss mist are red, the boss's poison gas stays green. See "Red blood and mist". |
-| Rotation 90 | **Known bug:** garbles the 3D ground and buildings. `Rotation=0` is fine. Not fixed yet. |
+| Fullscreen | `Windowed=0` = a borderless window over the monitor, the picture at its own 4:3 shape (`backdrop_show` black window behind, which owns the game window so a click on a bar can't hide the game). |
+| Rotation | **Removed** (it garbled the 3D scene and was dropped at the user's request). The picture is drawn sideways. |
 | `patch.py` / MiSTer files | Still the template (not part of this work). |
 
 Game: `game.exe` is a 32-bit PE (i386, GUI), "HOMURA Version 2.04JPN", build date 2005/06/28, from Skonec's SMPL engine (strings: `\Work\Skonec\Smpl\...`). It is a vertical (TATE) shooter drawn at 640x480, 16-bit, and the arcade shows it on a sideways monitor, which is why it draws on its side on a PC.
@@ -32,7 +33,7 @@ Game: `game.exe` is a 32-bit PE (i386, GUI), "HOMURA Version 2.04JPN", build dat
 
 Rebuild and deploy: `sh src/build.sh` (writes `release/dsound.dll`), then copy it to `roms/Homura/` for testing. The DLL cannot be overwritten while `game.exe` is running (the file is in use), so close the game first.
 
-The reference was the Giga Wing Generations shim (`D:\GitHub\Giga_Wing_Generations\shim_src`). Homura's shim started as a trimmed copy of it, then the rotation and scanline code was ported over later.
+The reference was the Giga Wing Generations shim (`D:\GitHub\Giga_Wing_Generations\shim_src`). Homura's shim started as a trimmed copy of it, then the scanline code was ported over later (a screen-rotation port was tried and removed, see below).
 
 ## What the game needs (findings)
 
@@ -57,7 +58,7 @@ It patches `game.exe`'s import table (IAT) in memory when `dsound.dll` is loaded
 - **Video** (`make_windowed`, `hCreateDevice`, `hReset`, `hPresent`):
   - Windowed by default (`Windowed=1`), window size follows the back buffer, `WindowScale`, `Monitor`.
   - **Frame limiter** (`FrameRate=60`, windowed and fullscreen): windowed Direct3D 8 has no vsync, so the game ran flat out (too fast, one core at 100%, machine unresponsive). `Present` is limited with QueryPerformanceCounter + Sleep(1) + SwitchToThread. CPU use is about 0.05 of a core. The limiter also applies in fullscreen because the game was too fast there (e.g. on a monitor above 60 Hz).
-  - **Rotation** (`Rotation=90/180/270`) and **scanlines** (`Scanlines`, `ScanlineStrength`, `ScanlineSpacing`, `ScanlineThickness`, `ScanlineDirection`) are the Giga Wing code unchanged except the window title: the game draws into an off-screen render target (`hGetBackBuffer` returns it), and at `Present` that picture is drawn turned onto the real back buffer, with scanlines at the output's resolution. With `Windowed=0` and rotation on you get a borderless window over the monitor. `hPresent` runs the rotation/scanline pass, then `frame_limit()`.
+  - **Scanlines** (`Scanlines`, `ScanlineStrength`, `ScanlineSpacing`, `ScanlineThickness`, `ScanlineDirection`) are the Giga Wing code: thin dark alpha-blended strips drawn over the game's finished frame in `hPresent` (`draw_scanlines`), before `frame_limit()`. In fullscreen (`Windowed=0`) they are instead a click-through layered window over the picture (`scan_overlay`), drawn at the screen's resolution with the spacing and thickness scaled up and rounded to whole pixels: the monitor stretches the 640x480 frame by a fractional factor (2.25x on 1080p), which made lines drawn on the frame uneven. `Scanlines=0` really turns them off (until this fix the non-rotated path ignored the switch and drew them whenever the strength was above 0).
   - **Lock-up fix:** in windowed mode `SetCursorPos` and `ChangeDisplaySettingsA` are ignored and `ShowCursor` always shows the cursor. Without this the user could lose the mouse and the desktop when the game started. Esc quits immediately as a safety exit.
 - **Latency:** `timeBeginPeriod(1)` is set (so `Sleep(1)` is 1 ms, not up to 15 ms), and the JVS `ReadFile` only sleeps when there is nothing to read. Measured: input is polled every few ms. What cannot be removed: the desktop compositor in windowed mode (about one frame), the game's own once-per-frame input handling and its frame pacing, and the driver's frame queue. An optional GPU-sync `LowLatency` setting was discussed and **deliberately not added** (user decision).
 - **Debug options** (`[Debug]`): `Log=1` writes `homura_shim.log` (**off by default**: with `Log=0`, or no `Log` line, no log file is created); `LogJVS=1` (needs `Log=1`) also logs every JVS packet; `ForceTest=1` holds the test switch down (opens the test menu at start). When on, the log lists the monitors found, the chosen XInput/WinMM slots and failed file opens.
@@ -80,10 +81,10 @@ Not translated: `disp01.tga` / `disp02.tga` (screen-test pictures), `j0110`/`j01
 
 Verified (run on the dev machine, Windows 10, RTX 2080, 3440x1440 primary):
 - Boots, passes the I/O check, attract mode runs; JVS log shows no unknown commands.
-- Windowed mode, frame limiter (CPU ~0.05 core), rotation 90 + scanlines (upright 480x640 window, scanlines visible), save redirect, `ForceTest` opens the English test menu, Test switch = test menu, Service bit = "SERVICE SWITCH ERROR" when held at boot (so the standard bit layout is right).
+- Windowed mode, frame limiter (CPU ~0.05 core), scanlines (on and off checked in game), save redirect, `ForceTest` opens the English test menu, Test switch = test menu, Service bit = "SERVICE SWITCH ERROR" when held at boot (so the standard bit layout is right).
 - First-connected-pad = player 1, user confirmed Start works.
 
-Not verified: fullscreen speed, fullscreen rotation (and rotation in general, see the known bug), rotation 180/270, vertical/thick scanlines, every test-menu sheet in game (the SYSTEM, sound, game-settings and input sheets were checked on the repainted images, and "RETURN"/"BACK" and the sound bar labels were fixed from user screenshots), actual end-to-end input latency (not measured), 2-player input, USB (WinMM) pad buttons, `SwapPlayers`.
+Not verified: fullscreen speed, vertical/thick scanlines, every test-menu sheet in game (the SYSTEM, sound, game-settings and input sheets were checked on the repainted images, and "RETURN"/"BACK" and the sound bar labels were fixed from user screenshots), actual end-to-end input latency (not measured), 2-player input, USB (WinMM) pad buttons, `SwapPlayers`.
 
 ## Red blood and mist (game.exe patch)
 
@@ -102,7 +103,7 @@ How it was found (reusable): a dev-only copy of the shim logged every draw (text
 - Keyboard Service/Test defaults were swapped on request and then swapped back. Do **not** flip the JVS bits: an attempt to send TEST on the service bit made the game report "SERVICE SWITCH ERROR". The shim's bits are right; F1 = Service, F2 = Test.
 - Key presses injected from a script (`keybd_event`) never reached the shim (`GetAsyncKeyState` + focus check), so input could not be tested that way. `ForceTest` was added to open the test menu without keys.
 - A `d3d8d.dll` string exists in the exe but is not needed.
-- **Rotation 90 breaks the 3D scene** (flat ground, see-through rectangles). It was only noticed late, because earlier checks looked at the 2D HUD. The rotation code came from Giga Wing (2D); the suspect is the depth buffer on the offscreen pass (`g_offtex`, `g_ds`). The frame limiter, the probe DLL and the exe patch were ruled out.
+- **Rotation was removed.** The Giga Wing rotation port (game drawn into an off-screen texture, then turned onto the real back buffer) made Homura's 3D ground and buildings look wrong (flat ground, see-through rectangles); the game's own depth/stencil request (D24S8) was honoured, so the cause was never found. Frame limiter, probe DLL and exe patch were ruled out. If it is ever wanted again, start from a clean copy of the Giga Wing code and compare the two passes frame by frame.
 - Do not swap colours in the shim per draw (extra lag), and do not recolour a shared texture blindly (the same sprite is used with other tints); change the colour constants instead.
 - Single-stepping the game to trace colour writes breaks its serial I/O and file loading (error dialogs); use breakpoints on one function instead.
 - The Giga Wing English-menu patch (hard-coded addresses and string table) was deliberately not ported; its test menu is string based, Homura's is texture based.
@@ -116,7 +117,7 @@ Add an entry here whenever the shim, the tool or a finding changes: what changed
 - `576d3fa` Add Windows PC shim (dsound.dll)
 - `3638c9b` English test menu tool, ForceTest, input fixes
 - `3a70a5c` Restore keyboard defaults: F1 = Service, F2 = Test
-- `91116a5` Screen rotation and scanline overlay
+- `91116a5` Screen rotation and scanline overlay (rotation removed again later)
 - `e15bb6c` Remove Button3/Button4, Bomb under Sword, drop Bomb comment
 - `4474066` 1 ms timer, no sleep on JVS reads that have data
 - Web patcher and red effects/blood tools (see `git log`)

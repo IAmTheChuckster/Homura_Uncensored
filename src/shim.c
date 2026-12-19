@@ -31,7 +31,6 @@ static char g_ini[MAX_PATH];
 static char g_savedir[MAX_PATH];  /* with trailing '\' */
 static FILE *g_log;
 static int  g_logjvs;
-static int  g_rot;                /* [Video] Rotation: 0 = off, 90, 180 or 270 */
 static int  g_scan, g_scan_str = 40, g_scan_gap = 2, g_scan_thick = 1, g_scan_vert;   /* [Video] scanline overlay */
 static int  g_forcetest;          /* debug: hold the test switch down */
 static int  g_windowed;
@@ -59,7 +58,8 @@ static const char DEFAULT_INI[] =
 "; homura_shim settings. Delete this file to restore defaults.\r\n"
 "\r\n"
 "[Video]\r\n"
-"; 1 = window, 0 = fullscreen (original behaviour)\r\n"
+"; 1 = window, 0 = fullscreen: a borderless window over the monitor with the picture at its own 4:3 shape\r\n"
+"; (black bars at the sides, whatever the monitor's shape)\r\n"
 "Windowed=1\r\n"
 "\r\n"
 "; window size multiplier for windowed mode\r\n"
@@ -72,22 +72,18 @@ static const char DEFAULT_INI[] =
 "; frame limiter, windowed and fullscreen (windowed has no vsync), 0 = off\r\n"
 "FrameRate=60\r\n"
 "\r\n"
-"; Rotation: 0 = off, 90 = turn the picture a quarter turn counter-clockwise (the game draws its\r\n"
-"; vertical picture on its side, so 90 stands it upright on a normal landscape screen), 270 = the\r\n"
-"; other way, 180 = upside down. The window follows the turned picture. With Windowed=0 and\r\n"
-"; rotation on you get a borderless window covering the monitor, the picture centred in it.\r\n"
-"Rotation=0\r\n"
-"\r\n"
 "; scanlines: dark lines drawn over the picture just before it is shown\r\n"
 "Scanlines=0\r\n"
 "\r\n"
 "; how dark the lines are, 0-100\r\n"
 "ScanlineStrength=40\r\n"
 "\r\n"
-"; one line every this many pixels (2 or more) of the picture drawn on: the game's 640x480 frame, or the output with rotation\r\n"
+"; one line every this many pixels (2 or more) of the game's own 640x480 frame; fullscreen scales it\r\n"
+"; up to the screen (3 = every 3 game pixels, about 9 screen pixels on a 1440p monitor)\r\n"
 "ScanlineSpacing=2\r\n"
 "\r\n"
-"; how many pixels thick each dark line is (1 up to ScanlineSpacing minus 1)\r\n"
+"; how many of those pixels are dark in each line: 1 up to ScanlineSpacing minus 1, so with a spacing\r\n"
+"; of 2 it can only be 1. For thicker lines raise the spacing too, e.g. Spacing=4, Thickness=2 or 3\r\n"
 "ScanlineThickness=1\r\n"
 "\r\n"
 "; 0 = lines run along the rows of what is drawn on, 1 = along its columns\r\n"
@@ -762,10 +758,71 @@ static void fix_format(D3DPRESENT_PARAMETERS *pp)
         pp->BackBufferFormat = D3DFMT_X8R8G8B8;
 }
 
+/* A plain black window over the whole monitor, behind the game's window (which it owns), for the bars beside the picture. */
+static HWND g_backdrop;
+static void backdrop_show(const RECT *mon)
+{
+    if (!g_backdrop) {
+        WNDCLASSA wc; memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(NULL);
+        wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH); wc.lpszClassName = "HomuraBackdrop";
+        RegisterClassA(&wc);
+        g_backdrop = CreateWindowExA(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "HomuraBackdrop", "", WS_POPUP, mon->left, mon->top,
+                                     mon->right - mon->left, mon->bottom - mon->top, NULL, NULL, wc.hInstance, NULL);
+    }
+    if (g_backdrop) SetWindowPos(g_backdrop, HWND_TOP, mon->left, mon->top, mon->right - mon->left, mon->bottom - mon->top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+/* Fullscreen scanlines: the game's 640x480 frame is stretched by the monitor, usually by a fractional factor, which would make lines drawn
+   on it uneven. So they are drawn here at the screen's own resolution instead: a click-through layered window over the picture, with a
+   whole number of screen pixels between the lines (the game's spacing and thickness scaled up and rounded). */
+static HWND g_scanwnd;
+static void scan_overlay(HWND owner, int x, int y, int cw, int ch, int gw, int gh)
+{
+    if (!g_scan || g_scan_str <= 0) { if (g_scanwnd) ShowWindow(g_scanwnd, SW_HIDE); return; }
+    if (!g_scanwnd) {
+        WNDCLASSA wc; memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "HomuraScanlines";
+        RegisterClassA(&wc);
+        g_scanwnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "HomuraScanlines", "", WS_POPUP,
+                                    x, y, cw, ch, owner, NULL, wc.hInstance, NULL);          // owned by the game window: always just above it
+        if (!g_scanwnd) return;
+    }
+    const double sc = g_scan_vert ? (double)cw / gw : (double)ch / gh;
+    int gap = (int)(g_scan_gap * sc + 0.5), th = (int)(g_scan_thick * sc + 0.5);
+    if (gap < 2) gap = 2;
+    if (th < 1) th = 1;
+    if (th > gap - 1) th = gap - 1;
+    BITMAPINFO bi; memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = cw; bi.bmiHeader.biHeight = -ch;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    DWORD *px = NULL;
+    HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    if (bmp && px) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        const DWORD dark = (DWORD)((g_scan_str * 255 + 50) / 100) << 24;      // black at that alpha: premultiplied, so the colour is 0
+        for (int yy = 0; yy < ch; yy++)
+            for (int xx = 0; xx < cw; xx++) {
+                const int p = g_scan_vert ? xx : yy;
+                px[(size_t)yy * cw + xx] = (p % gap) >= gap - th ? dark : 0;
+            }
+        POINT at = { x, y }, from = { 0, 0 };
+        SIZE sz = { cw, ch };
+        BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        UpdateLayeredWindow(g_scanwnd, screen, &at, &sz, mem, &from, 0, &bf, ULW_ALPHA);
+        SetWindowPos(g_scanwnd, HWND_TOP, x, y, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    DeleteDC(mem); ReleaseDC(NULL, screen);
+    logf_("scanlines: screen overlay %dx%d, every %d px, %d dark\n", cw, ch, gap, th);
+}
+
 static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
 {
     fix_format(pp);
-    if (!g_windowed && !g_rot) return;
+    const int borderless = !g_windowed;                          // fullscreen: a borderless window over the monitor
     int w = pp->BackBufferWidth ? (int)pp->BackBufferWidth : 640;
     int h = pp->BackBufferHeight ? (int)pp->BackBufferHeight : 480;
     const int s = g_winscale > 0 ? g_winscale : 1;
@@ -774,53 +831,49 @@ static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
     MONITORINFO mi = { sizeof mi };
     HMONITOR hm = g_d3d ? IDirect3D8_GetAdapterMonitor(g_d3d, g_adapter) : NULL;
     if (hm && GetMonitorInfoA(hm, &mi)) mon = mi.rcMonitor;
-    const int borderless = g_rot && !g_windowed;                 // rotation in "fullscreen": a borderless window over the monitor
-    if (g_rot) {
-        // the game keeps drawing w x h into an off-screen target; the real back buffer is the turned picture's size
-        if (g_rot != 180) { cw = h * s; ch = w * s; }
-        if (borderless) { cw = mon.right - mon.left; ch = mon.bottom - mon.top; }
-        pp->BackBufferWidth = (UINT)cw; pp->BackBufferHeight = (UINT)ch;
-        pp->EnableAutoDepthStencil = FALSE;                      // one depth buffer big enough for both passes is made separately
-        pp->MultiSampleType = D3DMULTISAMPLE_NONE;
+    if (borderless) {
+        // the biggest picture of the game's own shape that fits the monitor, centred on a black backdrop
+        const int mw = mon.right - mon.left, mh = mon.bottom - mon.top;
+        if ((long long)mw * h <= (long long)mh * w) { cw = mw; ch = (int)((long long)mw * h / w); }
+        else { ch = mh; cw = (int)((long long)mh * w / h); }
     }
     pp->Windowed = TRUE;
     pp->FullScreen_RefreshRateInHz = 0;
     pp->FullScreen_PresentationInterval = 0;
     if (pp->SwapEffect == D3DSWAPEFFECT_FLIP) pp->SwapEffect = D3DSWAPEFFECT_DISCARD;
 
-    if (wnd) {
-        if (borderless) {
-            SetWindowLongA(wnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-            SetWindowLongA(wnd, GWL_EXSTYLE, 0);
-            SetWindowPos(wnd, HWND_TOP, mon.left, mon.top, cw, ch, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        } else {
-            RECT rc = { 0, 0, cw, ch };
-            LONG style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
-            SetWindowLongA(wnd, GWL_STYLE, style);
-            SetWindowLongA(wnd, GWL_EXSTYLE, 0);
-            AdjustWindowRect(&rc, (DWORD)style, FALSE);
-            int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
-            int x = mon.left + ((mon.right - mon.left) - ww) / 2, y = mon.top + ((mon.bottom - mon.top) - wh) / 2;
-            if (x < mon.left) x = mon.left;
-            if (y < mon.top) y = mon.top;
-            SetWindowPos(wnd, HWND_NOTOPMOST, x, y, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        }
+    if (wnd && borderless) {
+        backdrop_show(&mon);
+        SetWindowLongA(wnd, GWL_HWNDPARENT, (LONG)(LONG_PTR)g_backdrop);   // owned by the backdrop, so it always stays above it (even after a click on a bar)
+        SetWindowLongA(wnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+        SetWindowLongA(wnd, GWL_EXSTYLE, 0);
+        SetWindowPos(wnd, HWND_TOP, mon.left + ((mon.right - mon.left) - cw) / 2, mon.top + ((mon.bottom - mon.top) - ch) / 2,
+                     cw, ch, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SetWindowTextA(wnd, "HOMURA");
+        scan_overlay(wnd, mon.left + ((mon.right - mon.left) - cw) / 2, mon.top + ((mon.bottom - mon.top) - ch) / 2, cw, ch, w, h);
+    } else if (wnd) {
+        RECT rc = { 0, 0, cw, ch };
+        LONG style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
+        SetWindowLongA(wnd, GWL_STYLE, style);
+        SetWindowLongA(wnd, GWL_EXSTYLE, 0);
+        AdjustWindowRect(&rc, (DWORD)style, FALSE);
+        int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
+        int x = mon.left + ((mon.right - mon.left) - ww) / 2, y = mon.top + ((mon.bottom - mon.top) - wh) / 2;
+        if (x < mon.left) x = mon.left;
+        if (y < mon.top) y = mon.top;
+        SetWindowPos(wnd, HWND_NOTOPMOST, x, y, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         SetWindowTextA(wnd, "HOMURA");
     }
-    logf_("d3d: %s %dx%d client, game %dx%d (x%d, rotation %d)\n", borderless ? "borderless" : "windowed", cw, ch, w, h, g_winscale, g_rot);
+    logf_("d3d: %s %dx%d client, game %dx%d (x%d)\n", borderless ? "borderless" : "windowed", cw, ch, w, h, g_winscale);
 }
 
 /* ---- scanlines -------------------------------------------------------------------------------------------------- */
 /* Thin dark alpha-blended strips drawn over a finished frame with the fixed-function pipeline. */
 typedef HRESULT (STDMETHODCALLTYPE *Present_t)(IDirect3DDevice8 *, const RECT *, const RECT *, HWND, const RGNDATA *);
-typedef HRESULT (STDMETHODCALLTYPE *GetBackBuffer_t)(IDirect3DDevice8 *, UINT, D3DBACKBUFFER_TYPE, IDirect3DSurface8 **);
 static Present_t oPresent;
-static GetBackBuffer_t oGetBackBuffer;
 
 typedef struct { float x, y, z, rhw; DWORD color; } SLVERT;
-typedef struct { float x, y, z, rhw, u, v; } RTVERT;
 #define SL_FVF       (D3DFVF_XYZRHW | D3DFVF_DIFFUSE)
-#define RT_FVF       (D3DFVF_XYZRHW | D3DFVF_TEX1)
 #define SL_MAX_LINES 2048
 
 /* Draws the strips over a W x H target (current render target and viewport), inside the caller's scene and state block. */
@@ -866,7 +919,7 @@ static void scan_draw(IDirect3DDevice8 *dev, UINT W, UINT H)
     IDirect3DDevice8_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, (UINT)(n / 3), v, sizeof(SLVERT));
 }
 
-/* Scanlines on the game's own frame (no rotation): capture all state, draw, put every bit of it back. */
+/* Scanlines on the game's own frame: capture all state, draw, put every bit of it back. */
 static void draw_scanlines(IDirect3DDevice8 *dev)
 {
     static int said;
@@ -874,7 +927,7 @@ static void draw_scanlines(IDirect3DDevice8 *dev)
     D3DSURFACE_DESC sd;
     D3DVIEWPORT8 oldvp, vp;
     DWORD block = 0;
-    if (g_scan_str <= 0) return;
+    if (!g_scan || g_scan_str <= 0 || !g_windowed) return;       // fullscreen uses the screen-resolution overlay (scan_overlay)
     if (FAILED(IDirect3DDevice8_GetRenderTarget(dev, &rt)) || !rt) return;
     const HRESULT got = IDirect3DSurface8_GetDesc(rt, &sd);
     IDirect3DSurface8_Release(rt);
@@ -893,104 +946,6 @@ static void draw_scanlines(IDirect3DDevice8 *dev)
     IDirect3DDevice8_ApplyStateBlock(dev, block);
     IDirect3DDevice8_DeleteStateBlock(dev, block);
     if (haveVp) IDirect3DDevice8_SetViewport(dev, &oldvp);
-}
-
-/* ---- rotation --------------------------------------------------------------------------------------------------- */
-/* The game draws into an off-screen render target (what it gets for "the back buffer"); at Present that picture is drawn,
-   turned, onto the real back buffer, which is the size of the turned picture. One extra textured quad per frame on the GPU,
-   so no extra frame of delay. One depth buffer, big enough for both passes, is shared by both. */
-static IDirect3DTexture8 *g_offtex;
-static IDirect3DSurface8 *g_offsurf, *g_realbb, *g_ds;
-static UINT g_offw, g_offh, g_realw, g_realh;
-static int g_rot_ok;
-
-static void rot_release(void)
-{
-    if (g_offsurf) IDirect3DSurface8_Release(g_offsurf);
-    if (g_offtex)  IDirect3DTexture8_Release(g_offtex);
-    if (g_realbb)  IDirect3DSurface8_Release(g_realbb);
-    if (g_ds)      IDirect3DSurface8_Release(g_ds);
-    g_offsurf = NULL; g_offtex = NULL; g_realbb = NULL; g_ds = NULL;
-    g_rot_ok = 0;
-}
-
-/* `game` holds the game's own parameters (its 640x480 size, depth format); `real` the parameters of the real device. */
-static void rot_create(IDirect3DDevice8 *dev, const D3DPRESENT_PARAMETERS *game, const D3DPRESENT_PARAMETERS *real)
-{
-    g_offw = game->BackBufferWidth ? game->BackBufferWidth : 640;
-    g_offh = game->BackBufferHeight ? game->BackBufferHeight : 480;
-    g_realw = real->BackBufferWidth; g_realh = real->BackBufferHeight;
-    HRESULT hr = IDirect3DDevice8_CreateTexture(dev, g_offw, g_offh, 1, D3DUSAGE_RENDERTARGET, real->BackBufferFormat, D3DPOOL_DEFAULT, &g_offtex);
-    if (SUCCEEDED(hr)) hr = IDirect3DTexture8_GetSurfaceLevel(g_offtex, 0, &g_offsurf);
-    if (SUCCEEDED(hr)) hr = oGetBackBuffer(dev, 0, D3DBACKBUFFER_TYPE_MONO, &g_realbb);
-    if (SUCCEEDED(hr) && game->EnableAutoDepthStencil) {
-        const UINT dw = g_offw > g_realw ? g_offw : g_realw, dh = g_offh > g_realh ? g_offh : g_realh;
-        hr = IDirect3DDevice8_CreateDepthStencilSurface(dev, dw, dh, game->AutoDepthStencilFormat, D3DMULTISAMPLE_NONE, &g_ds);
-    }
-    if (SUCCEEDED(hr)) hr = IDirect3DDevice8_SetRenderTarget(dev, g_offsurf, g_ds);
-    if (FAILED(hr)) { logf_("rotation: could not set up the off-screen target (%08lX), rotation is off\n", (unsigned long)hr); rot_release(); return; }
-    g_rot_ok = 1;
-    logf_("rotation: %d, game %ux%u drawn off-screen, real back buffer %ux%u\n", g_rot, g_offw, g_offh, g_realw, g_realh);
-}
-
-static HRESULT rot_present(IDirect3DDevice8 *dev, const RECT *src, const RECT *dst, HWND wnd, const RGNDATA *rgn)
-{
-    DWORD block = 0;
-    D3DVIEWPORT8 oldvp, vp;
-    const int haveVp = SUCCEEDED(IDirect3DDevice8_GetViewport(dev, &oldvp));
-    const int haveBlock = SUCCEEDED(IDirect3DDevice8_CreateStateBlock(dev, D3DSBT_ALL, &block));
-    if (SUCCEEDED(IDirect3DDevice8_SetRenderTarget(dev, g_realbb, g_ds))) {
-        vp.X = 0; vp.Y = 0; vp.Width = g_realw; vp.Height = g_realh; vp.MinZ = 0.0f; vp.MaxZ = 1.0f;
-        IDirect3DDevice8_SetViewport(dev, &vp);
-        IDirect3DDevice8_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0xFF000000, 1.0f, 0);      // the bars beside the turned picture
-        if (SUCCEEDED(IDirect3DDevice8_BeginScene(dev))) {
-            // the picture's size once turned, fitted into the back buffer and centred
-            const float pw = (float)(g_rot == 180 ? g_offw : g_offh), ph = (float)(g_rot == 180 ? g_offh : g_offw);
-            float sc = (float)g_realw / pw; if ((float)g_realh / ph < sc) sc = (float)g_realh / ph;
-            const float dw = pw * sc, dh = ph * sc;
-            const float x0 = floorf(((float)g_realw - dw) * 0.5f) - 0.5f, y0 = floorf(((float)g_realh - dh) * 0.5f) - 0.5f;
-            const float x1 = x0 + dw, y1 = y0 + dh;
-            // texture coordinates of the destination's top-left, top-right, bottom-left, bottom-right corners
-            static const float uv[3][8] = {
-                { 1, 0,  1, 1,  0, 0,  0, 1 },      // 90: the picture turned a quarter turn counter-clockwise
-                { 1, 1,  0, 1,  1, 0,  0, 0 },      // 180
-                { 0, 1,  0, 0,  1, 1,  1, 0 } };    // 270: a quarter turn clockwise
-            const float *t = uv[g_rot == 90 ? 0 : g_rot == 180 ? 1 : 2];
-            const RTVERT q[4] = { { x0, y0, 0, 1, t[0], t[1] }, { x1, y0, 0, 1, t[2], t[3] },
-                                  { x0, y1, 0, 1, t[4], t[5] }, { x1, y1, 0, 1, t[6], t[7] } };
-            IDirect3DDevice8_SetVertexShader(dev, RT_FVF);
-            IDirect3DDevice8_SetPixelShader(dev, 0);
-            IDirect3DDevice8_SetTexture(dev, 0, (IDirect3DBaseTexture8 *)g_offtex);
-            IDirect3DDevice8_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-            IDirect3DDevice8_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-            IDirect3DDevice8_SetTextureStageState(dev, 0, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-            IDirect3DDevice8_SetTextureStageState(dev, 0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
-            IDirect3DDevice8_SetTextureStageState(dev, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
-            IDirect3DDevice8_SetTextureStageState(dev, 0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
-            IDirect3DDevice8_SetTextureStageState(dev, 0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
-            IDirect3DDevice8_SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_ZENABLE, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_LIGHTING, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_SPECULARENABLE, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_FILLMODE, D3DFILL_SOLID);
-            IDirect3DDevice8_SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
-            IDirect3DDevice8_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(RTVERT));
-            if (g_scan && g_scan_str > 0) scan_draw(dev, g_realw, g_realh);          // crisp, at the output's own resolution
-            IDirect3DDevice8_EndScene(dev);
-        }
-    }
-    const HRESULT hr = oPresent(dev, src, dst, wnd, rgn);
-    IDirect3DDevice8_SetTexture(dev, 0, NULL);
-    IDirect3DDevice8_SetRenderTarget(dev, g_offsurf, g_ds);                    // back to the game's picture; this resets the viewport
-    if (haveBlock) { IDirect3DDevice8_ApplyStateBlock(dev, block); IDirect3DDevice8_DeleteStateBlock(dev, block); }
-    if (haveVp) IDirect3DDevice8_SetViewport(dev, &oldvp);
-    return hr;
 }
 
 /* Frame limiter. Windowed Direct3D 8 has no vsync, so the game would run flat out (too fast, one core
@@ -1015,33 +970,16 @@ static void frame_limit(void)
 
 static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DDevice8 *dev, const RECT *src, const RECT *dst, HWND wnd, const RGNDATA *rgn)
 {
-    HRESULT hr;
-    if (g_rot_ok) hr = rot_present(dev, src, dst, wnd, rgn);
-    else { draw_scanlines(dev); hr = oPresent(dev, src, dst, wnd, rgn); }
+    draw_scanlines(dev);
+    const HRESULT hr = oPresent(dev, src, dst, wnd, rgn);
     frame_limit();
     return hr;
 }
 
-/* The game asks for "the back buffer" to draw into: hand it the off-screen target. */
-static HRESULT STDMETHODCALLTYPE hGetBackBuffer(IDirect3DDevice8 *dev, UINT idx, D3DBACKBUFFER_TYPE type, IDirect3DSurface8 **out)
-{
-    if (g_rot_ok && idx == 0 && out) { *out = g_offsurf; IDirect3DSurface8_AddRef(g_offsurf); return S_OK; }
-    return oGetBackBuffer(dev, idx, type, out);
-}
-
 static HRESULT STDMETHODCALLTYPE hReset(IDirect3DDevice8 *dev, D3DPRESENT_PARAMETERS *pp)
 {
-    const D3DPRESENT_PARAMETERS game = *pp;
-    if (g_rot) rot_release();                                   // default-pool surfaces must be gone before a Reset
     make_windowed(pp, pp->hDeviceWindow);
-    const D3DPRESENT_PARAMETERS real = *pp;
-    const HRESULT hr = oReset(dev, pp);
-    if (g_rot) {
-        pp->BackBufferWidth = game.BackBufferWidth; pp->BackBufferHeight = game.BackBufferHeight;      // the game keeps its own view
-        pp->EnableAutoDepthStencil = game.EnableAutoDepthStencil; pp->MultiSampleType = game.MultiSampleType;
-        if (SUCCEEDED(hr)) rot_create(dev, &game, &real);
-    }
-    return hr;
+    return oReset(dev, pp);
 }
 
 static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D8 *d3d, UINT ad, D3DDEVTYPE type, HWND focus,
@@ -1049,15 +987,9 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D8 *d3d, UINT ad, D3DDEVT
 {
     logf_("d3d: CreateDevice %ux%u fmt %d windowed %d\n", pp->BackBufferWidth, pp->BackBufferHeight,
           pp->BackBufferFormat, pp->Windowed);
-    const D3DPRESENT_PARAMETERS game = *pp;
     make_windowed(pp, pp->hDeviceWindow ? pp->hDeviceWindow : focus);
-    const D3DPRESENT_PARAMETERS real = *pp;
     HRESULT hr = oCreateDevice(d3d, AD(ad), type, focus, flags, pp, out);
     logf_("d3d: CreateDevice -> %08lX\n", (unsigned long)hr);
-    if (g_rot) {                                                // the game keeps its own view of its back buffer
-        pp->BackBufferWidth = game.BackBufferWidth; pp->BackBufferHeight = game.BackBufferHeight;
-        pp->EnableAutoDepthStencil = game.EnableAutoDepthStencil; pp->MultiSampleType = game.MultiSampleType;
-    }
     if (SUCCEEDED(hr) && *out && !oReset) {
         oReset = (Reset_t)(*out)->lpVtbl->Reset;
         patch_ptr((void **)&(*out)->lpVtbl->Reset, (void *)hReset);
@@ -1067,11 +999,6 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D8 *d3d, UINT ad, D3DDEVT
         patch_ptr((void **)&(*out)->lpVtbl->Present, (void *)hPresent);
         if (g_scan) logf_("scanlines: on, strength %d, every %d px, %s\n", g_scan_str, g_scan_gap, g_scan_vert ? "vertical" : "horizontal");
     }
-    if (SUCCEEDED(hr) && *out && g_rot && !oGetBackBuffer) {
-        oGetBackBuffer = (GetBackBuffer_t)(*out)->lpVtbl->GetBackBuffer;
-        patch_ptr((void **)&(*out)->lpVtbl->GetBackBuffer, (void *)hGetBackBuffer);
-    }
-    if (SUCCEEDED(hr) && *out && g_rot) rot_create(*out, &game, &real);
     return hr;
 }
 
@@ -1163,8 +1090,6 @@ static void install(void)
     g_forcetest = ini_int("Debug", "ForceTest", 0);
     g_swap     = ini_int("Pad", "SwapPlayers", 0) ? 1 : 0;
     g_fps      = ini_int("Video", "FrameRate", 60);
-    g_rot      = ini_int("Video", "Rotation", 0);
-    if (g_rot != 90 && g_rot != 180 && g_rot != 270) g_rot = 0;
     g_scan     = ini_int("Video", "Scanlines", 0);
     g_scan_str = ini_int("Video", "ScanlineStrength", 40);
     g_scan_gap = ini_int("Video", "ScanlineSpacing", 2);
@@ -1173,7 +1098,10 @@ static void install(void)
     if (g_scan_gap < 2) g_scan_gap = 2;
     if (g_scan_gap > 64) g_scan_gap = 64;
     if (g_scan_thick < 1) g_scan_thick = 1;
-    if (g_scan_thick > g_scan_gap - 1) g_scan_thick = g_scan_gap - 1;
+    if (g_scan_thick > g_scan_gap - 1) {
+        logf_("scanlines: ScanlineThickness %d is too big for ScanlineSpacing %d, using %d (raise the spacing for thicker lines)\n", g_scan_thick, g_scan_gap, g_scan_gap - 1);
+        g_scan_thick = g_scan_gap - 1;
+    }
     if (g_scan_str > 100) g_scan_str = 100;
     timeBeginPeriod(1);          /* 1 ms timer: Sleep(1) really sleeps 1 ms, not up to 15, for input polling and the frame limiter */
     g_gamepid  = GetCurrentProcessId();

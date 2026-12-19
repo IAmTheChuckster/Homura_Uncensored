@@ -8,5 +8,5 @@ out="$here/../release"
 mkdir -p "$out"
 i686-w64-mingw32-gcc -O2 -Wall -Wextra -shared -static-libgcc \
     -o "$out/dsound.dll" "$here/shim.c" "$here/dsound.def" \
-    -Wl,--enable-stdcall-fixup -lwinmm -lole32 -ldxguid -lm
+    -Wl,--enable-stdcall-fixup -lwinmm -lgdi32 -lole32 -ldxguid -lm
 echo "built $out/dsound.dll"

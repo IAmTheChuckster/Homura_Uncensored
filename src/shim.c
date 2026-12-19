@@ -31,7 +31,8 @@ static char g_ini[MAX_PATH];
 static char g_savedir[MAX_PATH];  /* with trailing '\' */
 static FILE *g_log;
 static int  g_logjvs;
-static int  g_scan, g_scan_str = 40, g_scan_gap = 2, g_scan_thick = 1, g_scan_vert;   /* [Video] scanline overlay */
+static int  g_scan, g_scan_str = 40, g_scan_vert;
+static double g_scan_gap = 2.0, g_scan_thick = 1.0;     /* in game pixels, may be fractional (fullscreen draws them smoothly) */   /* [Video] scanline overlay */
 static int  g_forcetest;          /* debug: hold the test switch down */
 static int  g_windowed;
 static int  g_winscale;
@@ -47,6 +48,16 @@ static void logf_(const char *fmt, ...)
     vfprintf(g_log, fmt, ap); va_end(ap);
     fflush(g_log);
     LeaveCriticalSection(&g_logcs);
+}
+
+static double ini_float(const char *sec, const char *key, double def)
+{
+    char buf[64];
+    GetPrivateProfileStringA(sec, key, "", buf, sizeof buf, g_ini);
+    if (!buf[0]) return def;
+    char *end = NULL;
+    const double v = strtod(buf, &end);                          // "." is the decimal point in the ini whatever the locale; "," is not accepted
+    return end == buf ? def : v;
 }
 
 static int ini_int(const char *sec, const char *key, int def)
@@ -78,12 +89,13 @@ static const char DEFAULT_INI[] =
 "; how dark the lines are, 0-100\r\n"
 "ScanlineStrength=40\r\n"
 "\r\n"
-"; one line every this many pixels (2 or more) of the game's own 640x480 frame; fullscreen scales it\r\n"
-"; up to the screen (3 = every 3 game pixels, about 9 screen pixels on a 1440p monitor)\r\n"
+"; one line every this many pixels of the game's own 640x480 frame; decimals are fine (2.5, 3.25).\r\n"
+"; Fullscreen scales it up to the screen (3 = about 9 screen pixels on a 1440p monitor) and draws it\r\n"
+"; smoothly; in a window it is rounded to whole pixels. 1 or more\r\n"
 "ScanlineSpacing=2\r\n"
 "\r\n"
-"; how many of those pixels are dark in each line: 1 up to ScanlineSpacing minus 1, so with a spacing\r\n"
-"; of 2 it can only be 1. For thicker lines raise the spacing too, e.g. Spacing=4, Thickness=2 or 3\r\n"
+"; how many of those pixels are dark in each line, decimals are fine (1.5, 0.5): more than 0 and less than\r\n"
+"; the spacing, so with a spacing of 2 it tops out around 1.9. 0 = no dark lines at all\r\n"
 "ScanlineThickness=1\r\n"
 "\r\n"
 "; 0 = lines run along the rows of what is drawn on, 1 = along its columns\r\n"
@@ -789,10 +801,7 @@ static void scan_overlay(HWND owner, int x, int y, int cw, int ch, int gw, int g
         if (!g_scanwnd) return;
     }
     const double sc = g_scan_vert ? (double)cw / gw : (double)ch / gh;
-    int gap = (int)(g_scan_gap * sc + 0.5), th = (int)(g_scan_thick * sc + 0.5);
-    if (gap < 2) gap = 2;
-    if (th < 1) th = 1;
-    if (th > gap - 1) th = gap - 1;
+    const double P = g_scan_gap * sc, D = g_scan_thick * sc;       // one line's period and its dark part, in screen pixels (fractional)
     BITMAPINFO bi; memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = cw; bi.bmiHeader.biHeight = -ch;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
@@ -801,12 +810,21 @@ static void scan_overlay(HWND owner, int x, int y, int cw, int ch, int gw, int g
     HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
     if (bmp && px) {
         HGDIOBJ old = SelectObject(mem, bmp);
-        const DWORD dark = (DWORD)((g_scan_str * 255 + 50) / 100) << 24;      // black at that alpha: premultiplied, so the colour is 0
-        for (int yy = 0; yy < ch; yy++)
-            for (int xx = 0; xx < cw; xx++) {
-                const int p = g_scan_vert ? xx : yy;
-                px[(size_t)yy * cw + xx] = (p % gap) >= gap - th ? dark : 0;
+        // Each period is bright first, then D dark pixels. A pixel gets the dark part that falls inside it, so fractional values are smooth.
+        const int len = g_scan_vert ? cw : ch;
+        DWORD *lut = (DWORD *)calloc((size_t)len, sizeof *lut);
+        if (lut) {
+            #define SL_DARK_UPTO(v) (floor((v) / P) * D + fmax(0.0, fmod((v), P) - (P - D)))
+            for (int p = 0; p < len; p++) {
+                const double cover = SL_DARK_UPTO(p + 1.0) - SL_DARK_UPTO((double)p);
+                const DWORD a = (DWORD)(cover * (g_scan_str * 255 / 100.0) + 0.5);
+                lut[p] = (a > 255 ? 255 : a) << 24;
             }
+            #undef SL_DARK_UPTO
+            for (int yy = 0; yy < ch; yy++)
+                for (int xx = 0; xx < cw; xx++) px[(size_t)yy * cw + xx] = lut[g_scan_vert ? xx : yy];
+            free(lut);
+        }
         POINT at = { x, y }, from = { 0, 0 };
         SIZE sz = { cw, ch };
         BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
@@ -816,7 +834,7 @@ static void scan_overlay(HWND owner, int x, int y, int cw, int ch, int gw, int g
     }
     if (bmp) DeleteObject(bmp);
     DeleteDC(mem); ReleaseDC(NULL, screen);
-    logf_("scanlines: screen overlay %dx%d, every %d px, %d dark\n", cw, ch, gap, th);
+    logf_("scanlines: screen overlay %dx%d, every %.2f px, %.2f dark\n", cw, ch, P, D);
 }
 
 static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
@@ -884,8 +902,12 @@ static void scan_draw(IDirect3DDevice8 *dev, UINT W, UINT H)
     const DWORD col = D3DCOLOR_ARGB((DWORD)((g_scan_str * 255 + 50) / 100), 0, 0, 0);
     int len = g_scan_vert ? (int)W : (int)H, n = 0;
     if (len > 4096) len = 4096;
-    const float th = (float)g_scan_thick;
-    for (int p = g_scan_gap - g_scan_thick; p < len; p += g_scan_gap) {   // each period is bright rows first, then g_scan_thick dark ones
+    int gap = (int)(g_scan_gap + 0.5), thick = (int)(g_scan_thick + 0.5);      // in a window whole pixels of the game frame
+    if (gap < 2) gap = 2;
+    if (thick < 1) thick = 1;
+    if (thick > gap - 1) thick = gap - 1;
+    const float th = (float)thick;
+    for (int p = gap - thick; p < len; p += gap) {   // each period is bright rows first, then thick dark ones
         float x0 = -0.5f, x1 = fw - 0.5f, y0 = (float)p - 0.5f, y1 = (float)p + th - 0.5f;     // pixel centres sit on whole numbers
         if (g_scan_vert) { x0 = (float)p - 0.5f; x1 = (float)p + th - 0.5f; y0 = -0.5f; y1 = fh - 0.5f; }
         const SLVERT q[6] = { { x0, y0, 0, 1, col }, { x1, y0, 0, 1, col }, { x0, y1, 0, 1, col },
@@ -997,7 +1019,7 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D8 *d3d, UINT ad, D3DDEVT
     if (SUCCEEDED(hr) && *out && !oPresent) {
         oPresent = (Present_t)(*out)->lpVtbl->Present;
         patch_ptr((void **)&(*out)->lpVtbl->Present, (void *)hPresent);
-        if (g_scan) logf_("scanlines: on, strength %d, every %d px, %s\n", g_scan_str, g_scan_gap, g_scan_vert ? "vertical" : "horizontal");
+        if (g_scan) logf_("scanlines: on, strength %d, every %g px, %s\n", g_scan_str, g_scan_gap, g_scan_vert ? "vertical" : "horizontal");
     }
     return hr;
 }
@@ -1092,15 +1114,18 @@ static void install(void)
     g_fps      = ini_int("Video", "FrameRate", 60);
     g_scan     = ini_int("Video", "Scanlines", 0);
     g_scan_str = ini_int("Video", "ScanlineStrength", 40);
-    g_scan_gap = ini_int("Video", "ScanlineSpacing", 2);
-    g_scan_thick = ini_int("Video", "ScanlineThickness", 1);
+    g_scan_gap = ini_float("Video", "ScanlineSpacing", 2.0);
+    g_scan_thick = ini_float("Video", "ScanlineThickness", 1.0);
     g_scan_vert = ini_int("Video", "ScanlineDirection", 0) != 0;
-    if (g_scan_gap < 2) g_scan_gap = 2;
-    if (g_scan_gap > 64) g_scan_gap = 64;
-    if (g_scan_thick < 1) g_scan_thick = 1;
-    if (g_scan_thick > g_scan_gap - 1) {
-        logf_("scanlines: ScanlineThickness %d is too big for ScanlineSpacing %d, using %d (raise the spacing for thicker lines)\n", g_scan_thick, g_scan_gap, g_scan_gap - 1);
-        g_scan_thick = g_scan_gap - 1;
+    if (g_scan_gap < 1.0 || g_scan_gap > 64.0) {
+        const double fix = g_scan_gap < 1.0 ? 1.0 : 64.0;
+        logf_("scanlines: ScanlineSpacing %g is outside 1-64, using %g\n", g_scan_gap, fix);
+        g_scan_gap = fix;
+    }
+    if (g_scan_thick <= 0.0) g_scan = 0;                         // ScanlineThickness=0: no dark lines at all
+    if (g_scan_thick > g_scan_gap - 0.1) {
+        logf_("scanlines: ScanlineThickness %g is too big for ScanlineSpacing %g, using %g (raise the spacing for thicker lines)\n", g_scan_thick, g_scan_gap, g_scan_gap - 0.1);
+        g_scan_thick = g_scan_gap - 0.1;
     }
     if (g_scan_str > 100) g_scan_str = 100;
     timeBeginPeriod(1);          /* 1 ms timer: Sleep(1) really sleeps 1 ms, not up to 15, for input polling and the frame limiter */

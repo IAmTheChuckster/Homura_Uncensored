@@ -22,7 +22,7 @@ I did all the testing and planning.
 
 ## Patching the game (web patcher)
 
-The web patcher is the main way to patch Homura. Open `index.html` in a browser (it runs entirely in the page, so you can open the file directly or host it, for example with GitHub Pages).
+Patch your own copy with the **[Web Patcher](https://iamthechuckster.github.io/Homura_Uncensored/)** . Everything runs in your browser; nothing is uploaded, and the page holds no game data.
 
 1. Zip your whole game folder (the one with `game.exe` and `data`) and drop the zip on the page. A lone `game.exe` works too, but then the blood textures are not patched.
 2. The page checks `game.exe` and the three blood sheets by SHA-256. Only the original, unpatched files are accepted, and anything else is refused or skipped with a note.
@@ -53,9 +53,9 @@ The originals are kept in `data/Common/green_original/`. The dark smoke on the s
 
 ## Playing on a PC (shim)
 
-The web patcher above already includes this DLL. To get the shim on its own: **[Download dsound.dll from the latest release](https://github.com/IAmTheChuckster/Homura/releases/latest).** It is a small proxy DLL that lets the Taito Type X `game.exe` run on a normal Windows PC. It contains no game code; it only patches `game.exe`'s imports in memory, and `game.exe` itself is not modified.
+The web patcher above already includes this DLL. To get the shim on its own: **[Download dsound.dll from the latest release](https://github.com/IAmTheChuckster/Homura_Uncensored/releases/latest).** It is a small proxy DLL that lets the Taito Type X `game.exe` run on a normal Windows PC. It contains no game code; it only patches `game.exe`'s imports in memory, and `game.exe` itself is not modified.
 
-1. Download `dsound.dll` from the [Releases page](https://github.com/IAmTheChuckster/Homura/releases/latest) and copy it into the same folder as `game.exe` (the game imports `DSOUND.dll`, so Windows loads the shim instead).
+1. Download `dsound.dll` from the [Releases page](https://github.com/IAmTheChuckster/Homura_Uncensored/releases/latest) and copy it into the same folder as `game.exe` (the game imports `DSOUND.dll`, so Windows loads the shim instead).
 2. Run `game.exe`. `homura_shim.ini` is created on first run so you can change the settings. Delete it to restore the defaults.
 3. Press **5** (or Back on a pad) to insert a coin, then **1** (or Start) to play. Esc quits.
 
@@ -66,7 +66,7 @@ The web patcher above already includes this DLL. To get the shim on its own: **[
 - Runs in a window by default (`Windowed=0` for fullscreen: a borderless window over the monitor with the picture kept at its own 4:3 shape and black bars at the sides, whatever the monitor's shape) and blocks the game's cursor and display-mode grabs while windowed.
 - Limits the frame rate (`FrameRate=60`, windowed and fullscreen) because the game has no vsync in a window and otherwise runs too fast.
 - Supports picking a monitor (`Monitor=`).
-- **Scanlines** (`Scanlines=1`): dark lines over the picture, with `ScanlineStrength` (0-100), `ScanlineSpacing`, `ScanlineThickness` and `ScanlineDirection`. In a window they are drawn on the game's own picture; in fullscreen on a click-through overlay at the screen's own resolution, with a whole number of pixels between the lines, so they stay even on any monitor. `ScanlineThickness` can be at most `ScanlineSpacing` minus 1 (a too-big value is clamped and noted in the log), so raise the spacing for thicker lines. `Scanlines=0` (the default) turns them off.
+- **Scanlines** (`Scanlines=1`): dark lines over the picture, with `ScanlineStrength` (0-100), `ScanlineSpacing`, `ScanlineThickness` and `ScanlineDirection`. In a window they are drawn on the game's own picture; in fullscreen on a click-through overlay at the screen's own resolution, with a whole number of pixels between the lines, so they stay even on any monitor. `ScanlineSpacing` (1 or more) and `ScanlineThickness` (more than 0 and less than the spacing) are in pixels of the game's own 640x480 frame and accept decimals such as `2.5`; fullscreen draws them smoothly, a window rounds them to whole pixels. A too-big value is clamped and noted in the log, so raise the spacing for thicker lines; `ScanlineThickness=0` draws no lines. `Scanlines=0` (the default) turns them off.
 
 ### Default controls for the PC
 

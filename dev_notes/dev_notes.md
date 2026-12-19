@@ -8,7 +8,10 @@ Everything needed to rebuild the PC shim and the English test menu tool, why the
 |---|---|
 | PC shim `dsound.dll` | Working: boots, JVS handshake, input, saves, windowed/fullscreen, rotation, scanlines. Committed. |
 | English test menu tool | Working, checked in game for the main menu. Committed. |
-| Web patcher / `patch.py` / MiSTer files | Still the template (not part of this work). |
+| Web patcher (`index.html`) | Working, the main way to patch: red effects in `game.exe`, recoloured blood sheets, bundles `dsound.dll`. Checked in the browser: its output equals the CLI tool's. |
+| Red effects / blood | Done and approved by the user: blood, kill clouds and the boss mist are red, the boss's poison gas stays green. See "Red blood and mist". |
+| Rotation 90 | **Known bug:** garbles the 3D ground and buildings. `Rotation=0` is fine. Not fixed yet. |
+| `patch.py` / MiSTer files | Still the template (not part of this work). |
 
 Game: `game.exe` is a 32-bit PE (i386, GUI), "HOMURA Version 2.04JPN", build date 2005/06/28, from Skonec's SMPL engine (strings: `\Work\Skonec\Smpl\...`). It is a vertical (TATE) shooter drawn at 640x480, 16-bit, and the arcade shows it on a sideways monitor, which is why it draws on its side on a PC.
 
@@ -21,7 +24,11 @@ Game: `game.exe` is a 32-bit PE (i386, GUI), "HOMURA Version 2.04JPN", build dat
 | `src/build.sh` | Builds `release/dsound.dll` with `i686-w64-mingw32-gcc` (run in WSL: `sh src/build.sh`). Links `-lwinmm -lole32 -ldxguid -lm`. |
 | `release/dsound.dll` | Build output and the distributed copy (tracked; there is no separate `build/` folder). Copy it next to `game.exe`. |
 | `tools/translate_testmode.py` | Repaints the test menu textures in English (needs Pillow + Arial). |
+| `index.html` | The web patcher. `PLAN` (between `PLAN_BEGIN`/`PLAN_END`) is generated from `tools/patch_red_effects.py`; the blood sheet recolour is JavaScript that matches `tools/red_blood.py` byte for byte. |
+| `tools/patch_red_effects.py` | Command-line version of the `game.exe` patch (`--restore` puts the original back). |
+| `tools/red_blood.py` | Recolours the three blood sheets (`--restore`, `--preview`). |
 | `roms/Homura/` | The user's own game files. Git-ignored. Never commit anything from it. |
+| `work/` | Scratch files, git-ignored (probe DLLs, logs, frames, disassembly). |
 
 Rebuild and deploy: `sh src/build.sh` (writes `release/dsound.dll`), then copy it to `roms/Homura/` for testing. The DLL cannot be overwritten while `game.exe` is running (the file is in use), so close the game first.
 
@@ -76,13 +83,28 @@ Verified (run on the dev machine, Windows 10, RTX 2080, 3440x1440 primary):
 - Windowed mode, frame limiter (CPU ~0.05 core), rotation 90 + scanlines (upright 480x640 window, scanlines visible), save redirect, `ForceTest` opens the English test menu, Test switch = test menu, Service bit = "SERVICE SWITCH ERROR" when held at boot (so the standard bit layout is right).
 - First-connected-pad = player 1, user confirmed Start works.
 
-Not verified: fullscreen speed and fullscreen rotation, rotation 180/270, vertical/thick scanlines, every test-menu sheet in game (the SYSTEM, sound, game-settings and input sheets were checked on the repainted images, and "RETURN"/"BACK" and the sound bar labels were fixed from user screenshots), actual end-to-end input latency (not measured), 2-player input, USB (WinMM) pad buttons, `SwapPlayers`.
+Not verified: fullscreen speed, fullscreen rotation (and rotation in general, see the known bug), rotation 180/270, vertical/thick scanlines, every test-menu sheet in game (the SYSTEM, sound, game-settings and input sheets were checked on the repainted images, and "RETURN"/"BACK" and the sound bar labels were fixed from user screenshots), actual end-to-end input latency (not measured), 2-player input, USB (WinMM) pad buttons, `SwapPlayers`.
+
+## Red blood and mist (game.exe patch)
+
+Goal: make the green blood red. Textures alone were not enough, because many effects are tinted at draw time. Results:
+
+- **Textures** (`hmr_efx00_m0`, `hmr_efx01_m0`, `hmr_efx04_m0`): green sprites recoloured (efx00 only inside the rectangle (92,80)-(164,104), the player-hit blood).
+- **Colour constants in `game.exe`** (all edits check the original bytes first): 18 floats of the kill glow, and 36 floats of the boss/big mist, with red and green swapped. The mist is a particle system (create method `0x4296C0`, update `0x429840`, splat `0x429990`, draw `0x429CA0`) on a grid of RGBA float cells. Its particle colours are `mov [0x5627xx], imm32` stores in `0x432BF4-0x433012`, and the colour the grid **starts** from is a local vector (0, 0.5, 0, 0) built by the three callers of the effect constructor `0x438C50` (at `0x4487D7`, `0x453F80`, `0x451A41`). Patching only the particles left green cells showing through ("a mixture"); patching the starting colour as well made the death mist fully red.
+- **Colour-pack hook:** every sprite colour goes through `0x4115F0`. A 115-byte check in the unused tail of `.text` (VA `0x531D10`) swaps red and green for exactly the tints (0, 0.5, 0) and (0.1, 1, 0.1).
+- **Left alone on purpose:** the dark smoke (0, 0.1, 0), the player's aura, the sword ring, the tutorial swirl, green enemy bullets and the boss's poison gas (pure (0, 1, 0) tint on `hmr_efx04_m0`). The user decided the boss fight stays a mix of red blood and green gas.
+- **Not done:** the English test menu is not part of the web patcher.
+
+How it was found (reusable): a dev-only copy of the shim logged every draw (texture hash, vertex colour, blend state, per second), the particle-create arguments (via an int3 vectored handler) and the caller chain of chosen draws; a script played the game by itself (`Autoplay`, never committed). Match a draw to a `.bin` by comparing the dumped texture with the DDS data after its 128-byte header.
 
 ## Mistakes and dead ends (do not repeat)
 
 - Keyboard Service/Test defaults were swapped on request and then swapped back. Do **not** flip the JVS bits: an attempt to send TEST on the service bit made the game report "SERVICE SWITCH ERROR". The shim's bits are right; F1 = Service, F2 = Test.
 - Key presses injected from a script (`keybd_event`) never reached the shim (`GetAsyncKeyState` + focus check), so input could not be tested that way. `ForceTest` was added to open the test menu without keys.
 - A `d3d8d.dll` string exists in the exe but is not needed.
+- **Rotation 90 breaks the 3D scene** (flat ground, see-through rectangles). It was only noticed late, because earlier checks looked at the 2D HUD. The rotation code came from Giga Wing (2D); the suspect is the depth buffer on the offscreen pass (`g_offtex`, `g_ds`). The frame limiter, the probe DLL and the exe patch were ruled out.
+- Do not swap colours in the shim per draw (extra lag), and do not recolour a shared texture blindly (the same sprite is used with other tints); change the colour constants instead.
+- Single-stepping the game to trace colour writes breaks its serial I/O and file loading (error dialogs); use breakpoints on one function instead.
 - The Giga Wing English-menu patch (hard-coded addresses and string table) was deliberately not ported; its test menu is string based, Homura's is texture based.
 
 ## Keeping these notes updated
@@ -97,3 +119,4 @@ Add an entry here whenever the shim, the tool or a finding changes: what changed
 - `91116a5` Screen rotation and scanline overlay
 - `e15bb6c` Remove Button3/Button4, Bomb under Sword, drop Bomb comment
 - `4474066` 1 ms timer, no sleep on JVS reads that have data
+- Web patcher and red effects/blood tools (see `git log`)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn HOMURA's green kill effects red, by patching game.exe itself.
 
-Two changes, both in the game's code (no shim, no per-frame work in the shim):
+Three changes, all in the game's code (no shim, no per-frame work in the shim):
 
 1. Kill-glow blobs: the game sets their colour as plain float immediates
    (0.5, 1.0, 0.25 = bright green). 18 of them become red (1.0, 0.2, 0.1).
@@ -11,6 +11,10 @@ Two changes, both in the game's code (no shim, no per-frame work in the shim):
    mist tints, (0, 0.5, 0) or (0.1, 1.0, 0.1), it swaps red and green, giving a
    dark red / bright red. Every other colour passes through untouched, so the dark
    smoke (0, 0.1, 0), the player's aura and the bullets stay as they were.
+3. Boss / big mist: the mist is a particle system drawn on a grid of colour cells. The
+   colours of its particles and the colour the grid starts from (0, 0.5, 0) are float
+   constants in the code; 36 of them have red and green swapped. The boss's poison gas
+   is a different effect and stays green.
 
     python tools/patch_red_effects.py roms/Homura            # patch (backs up to game.exe.orig)
     python tools/patch_red_effects.py roms/Homura --restore  # put the original back
@@ -42,6 +46,43 @@ DWORD_PATCHES = [
     (0x55DF2, 0x3F000000, 0x3F800000),
     (0x55DFA, 0x3F800000, 0x3E4CCCCD),
     (0x55E05, 0x3E800000, 0x3DCCCCCD),
+    # boss / big mist: the particle colours and the mist grid's starting colour, red and green swapped
+    (0x32BFA, 0x00000000, 0x3F000000),
+    (0x32C04, 0x3F000000, 0x00000000),
+    (0x32C22, 0x00000000, 0x3F000000),
+    (0x32C2C, 0x3F000000, 0x00000000),
+    (0x32C4F, 0x00000000, 0x3E800000),
+    (0x32C59, 0x3E800000, 0x00000000),
+    (0x32C77, 0x00000000, 0x3E800000),
+    (0x32C81, 0x3E800000, 0x00000000),
+    (0x32CA9, 0x00000000, 0x3E99999A),
+    (0x32CB3, 0x3E99999A, 0x00000000),
+    (0x32CD1, 0x00000000, 0x3E99999A),
+    (0x32CDB, 0x3E99999A, 0x00000000),
+    (0x32CFE, 0x00000000, 0x3E19999A),
+    (0x32D08, 0x3E19999A, 0x00000000),
+    (0x32D26, 0x00000000, 0x3E19999A),
+    (0x32D30, 0x3E19999A, 0x00000000),
+    (0x32E08, 0x0056281C, 0x00562818),
+    (0x32E0E, 0x0056280C, 0x00562808),
+    (0x32EEB, 0x00000000, 0x3F4CCCCD),
+    (0x32EF5, 0x3F4CCCCD, 0x00000000),
+    (0x32F13, 0x00000000, 0x3F4CCCCD),
+    (0x32F1D, 0x3F4CCCCD, 0x00000000),
+    (0x32F40, 0x00000000, 0x3F4CCCCD),
+    (0x32F4A, 0x3F4CCCCD, 0x00000000),
+    (0x32F68, 0x00000000, 0x3F4CCCCD),
+    (0x32F72, 0x3F4CCCCD, 0x00000000),
+    (0x3300A, 0x00562874, 0x00562870),
+    (0x33014, 0x00562864, 0x00562860),
+    (0x33076, 0x00562874, 0x00562870),
+    (0x3307C, 0x00562864, 0x00562860),
+    (0x487DB, 0x00000000, 0x3F000000),
+    (0x487E3, 0x3F000000, 0x00000000),
+    (0x51A48, 0x00000000, 0x3F000000),
+    (0x51A53, 0x3F000000, 0x00000000),
+    (0x53F87, 0x00000000, 0x3F000000),
+    (0x53F92, 0x3F000000, 0x00000000),
 ]
 
 # (file offset, original bytes, new bytes)

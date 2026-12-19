@@ -14,7 +14,7 @@ I did all the testing and planning.
 
 - English test menu tool (`tools/translate_testmode.py`)
 - PC shim (`dsound.dll`) to play the Type X `game.exe` on Windows, see "Playing on a PC"
-- Web patcher (`index.html`): the main way to patch the game. Turns the green kill effects red in `game.exe` and bundles the `dsound.dll` shim
+- Web patcher (`index.html`): the main way to patch the game. Turns the green kill effects, blood and boss mist red in `game.exe`, recolours the blood sheets and bundles the `dsound.dll` shim
 - Red kill effects (`tools/patch_red_effects.py`): the same patch as a command-line tool
 - Red blood textures (`tools/red_blood.py`): blood sprays, bursts and the player-hit blood
 - All game-specific values are placeholders (`[game]`, `[romset]`, etc.) — replace them to start a new project
@@ -29,7 +29,7 @@ The web patcher is the main way to patch Homura. Open `index.html` in a browser 
 3. Download the result: a zip with the patched `game.exe`, the recoloured blood sheets in `data/Common`, and the `dsound.dll` shim.
 4. Keep your original `game.exe` and `data/Common` sheets somewhere safe, then unzip the download over your game folder.
 
-Nothing is uploaded and no game data is stored in the page: it only applies the edits to the files you supply. The patch turns the green kill glow, the kill clouds, the blood sprays and the blood when you are hit red; the dark smoke, the player's aura and the bullets are left alone.
+Nothing is uploaded and no game data is stored in the page: it only applies the edits to the files you supply. The patch turns the green kill glow, the kill clouds, the boss's blood mist, the blood sprays and the blood when you are hit red; the dark smoke, the boss's poison gas, the player's aura and the bullets are left alone, so the boss fight is a mix of red blood and green gas.
 
 Command-line alternative for `game.exe` (backs the original up to `game.exe.orig`):
 
@@ -66,7 +66,7 @@ The web patcher above already includes this DLL. To get the shim on its own: **[
 - Runs in a window by default (`Windowed=0` for fullscreen) and blocks the game's cursor and display-mode grabs while windowed.
 - Limits the frame rate (`FrameRate=60`, windowed and fullscreen) because the game has no vsync in a window and otherwise runs too fast.
 - Supports picking a monitor (`Monitor=`).
-- **Screen rotation** (`Rotation=90`): HOMURA is a vertical game that the arcade shows on a sideways monitor, so it draws on its side. `90` stands it upright on a normal landscape screen, `270` turns it the other way, `180` is upside down. With `Windowed=0` you get a borderless window over the monitor with the picture centred.
+- **Screen rotation** (`Rotation=90`): HOMURA is a vertical game that the arcade shows on a sideways monitor, so it draws on its side. `90` stands it upright on a normal landscape screen, `270` turns it the other way, `180` is upside down. **Known issue:** with rotation on, the 3D ground and buildings are drawn wrongly (flat, see-through polygons); leave `Rotation=0` until this is fixed. With `Windowed=0` you get a borderless window over the monitor with the picture centred.
 - **Scanlines** (`Scanlines=1`): dark lines over the picture, with `ScanlineStrength` (0-100), `ScanlineSpacing`, `ScanlineThickness` and `ScanlineDirection`. With rotation on they are drawn at the output's own resolution, so they stay crisp.
 
 ### Default controls for the PC

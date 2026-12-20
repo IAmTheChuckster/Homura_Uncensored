@@ -53,11 +53,10 @@ The originals are kept in `data/Common/green_original/`. The dark smoke on the s
 
 ## Playing on a PC (shim)
 
-The web patcher above already includes this DLL. It is a small proxy DLL that lets the Taito Type X `game.exe` run on a normal Windows PC. It contains no game code; it only patches `game.exe`'s imports in memory, and `game.exe` itself is not modified.
+The web patcher above already includes this DLL. It is a small proxy DLL that lets the Taito Type X `game.exe` run on a normal Windows PC. It contains no game code; it only patches `game.exe`'s imports in memory, and `game.exe` itself is not modified.<br>
 
-1. Download `dsound.dll` from the [Releases page](https://github.com/IAmTheChuckster/Homura_Uncensored/releases/latest) and copy it into the same folder as `game.exe` (the game imports `DSOUND.dll`, so Windows loads the shim instead).
-2. Run `game.exe`. `homura_shim.ini` is created on first run so you can change the settings. Delete it to restore the defaults.
-3. Press **5** (or LT on a pad) to insert a coin, then **1** (or Start) to play. Esc quits.
+Run `game.exe`. `homura_shim.ini` is created on first run so you can change the settings. Delete it to restore the defaults.
+
 
 ### What it does
 

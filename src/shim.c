@@ -33,6 +33,7 @@ static FILE *g_log;
 static int  g_logjvs;
 static int  g_scan, g_scan_str = 40, g_scan_vert;
 static double g_scan_gap = 2.0, g_scan_thick = 1.0;     /* in game pixels, may be fractional (fullscreen draws them smoothly) */   /* [Video] scanline overlay */
+static int  g_testen;             /* [Game] TestMenu=English: load the test menu sheets from data\testmode_en when they exist */
 static int  g_forcetest;          /* debug: hold the test switch down */
 static int  g_windowed;
 static int  g_rot;               /* [Video] Rotation: 0, 90, 180 or 270 degrees counter-clockwise */
@@ -165,6 +166,10 @@ static const char DEFAULT_INI[] =
 "\r\n"
 "Service=70\r\n"
 "Test=71\r\n"
+"\r\n"
+"[Game]\r\n"
+"; Test menu language: English or Japanese. English uses the sheets in data\\testmode_en (added by the web patcher).\r\n"
+"TestMenu=English\r\n"
 "\r\n"
 "[Debug]\r\n"
 "; 1 = write homura_shim.log (monitors, pads, failed file opens, errors). Off by default.\r\n"
@@ -600,6 +605,14 @@ static HANDLE WINAPI hCreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURIT
     }
     char buf[MAX_PATH];
     const char *p = redirect(name, buf);
+    if (g_testen && p == name) {                  /* test menu sheet: data\\testmode\X.tga -> <game dir>\data\testmode_en\X.tga */
+        const char *t = strstr(name, "testmode\\");
+        size_t n = strlen(name);
+        if (t && n > 4 && !lstrcmpiA(name + n - 4, ".tga") && !strchr(t + 9, '\\') && !strchr(t + 9, '/')) {
+            snprintf(buf, MAX_PATH, "%sdata\\testmode_en\\%s", g_dir, t + 9);
+            if (GetFileAttributesA(buf) != INVALID_FILE_ATTRIBUTES) p = buf;
+        }
+    }
     HANDLE h = oCreateFileA(p, acc, share, sa, disp, flags, tmpl);
     if (p != name || h == INVALID_HANDLE_VALUE)
         logf_("CreateFileA(%s%s%s) -> %s\n", name, p != name ? " => " : "", p != name ? p : "",
@@ -1140,6 +1153,7 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D8 *d3d, UINT ad, D3DDEVT
     make_windowed(pp, pp->hDeviceWindow ? pp->hDeviceWindow : focus);
     HRESULT hr = oCreateDevice(d3d, AD(ad), type, focus, flags, pp, out);
     logf_("d3d: CreateDevice -> %08lX\n", (unsigned long)hr);
+    if (SUCCEEDED(hr)) { HWND w = pp->hDeviceWindow ? pp->hDeviceWindow : focus; if (w) SetForegroundWindow(w); }   /* a game restarted by EXIT(RESET) must get the keyboard */
     if (SUCCEEDED(hr) && *out && !oReset) {
         oReset = (Reset_t)(*out)->lpVtbl->Reset;
         patch_ptr((void **)&(*out)->lpVtbl->Reset, (void *)hReset);
@@ -1207,6 +1221,34 @@ static int hook_iat(HMODULE mod, const char *dll, const char *fn, void *hook, vo
     return 0;
 }
 
+/* EXIT(RESET) in the test menu: the game posts WM_CLOSE to its own window, then quits. On the real
+ * machine that reboots the PC back into the boot menu; here we start the game again instead. */
+typedef BOOL (WINAPI *PostMessageA_t)(HWND, UINT, WPARAM, LPARAM);
+typedef VOID (WINAPI *ExitProcess_t)(UINT);
+static PostMessageA_t oPostMessageA;
+static ExitProcess_t oExitProcess;
+static volatile LONG g_restart;
+static BOOL WINAPI hPostMessageA(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_CLOSE) { g_restart = 1; logf_("game requested close: will restart\n"); }
+    return oPostMessageA(h, m, w, l);
+}
+static VOID WINAPI hExitProcess(UINT code)
+{
+    if (g_restart) {
+        STARTUPINFOA si; PROCESS_INFORMATION pi;
+        char exe[MAX_PATH];
+        memset(&si, 0, sizeof si); si.cb = sizeof si;
+        GetModuleFileNameA(NULL, exe, sizeof exe);
+        timeEndPeriod(1);
+        AllowSetForegroundWindow((DWORD)-1);
+        if (CreateProcessA(exe, GetCommandLineA(), NULL, NULL, FALSE, 0, NULL, g_dir, &si, &pi)) {
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+    }
+    oExitProcess(code);
+}
+
 #define HOOK(dll, name) do { \
         if (!hook_iat(exe, dll, #name, (void *)h##name, (void **)&o##name)) logf_("hook %s!%s: not found\n", dll, #name); \
     } while (0)
@@ -1241,6 +1283,7 @@ static void install(void)
     g_winscale = ini_int("Video", "WindowScale", 1);
     g_logjvs   = ini_int("Debug", "LogJVS", 0);
     g_forcetest = ini_int("Debug", "ForceTest", 0);
+    { char tm[32]; GetPrivateProfileStringA("Game", "TestMenu", "English", tm, sizeof tm, g_ini); g_testen = !lstrcmpiA(tm, "English"); }
     g_swap     = ini_int("Pad", "SwapPlayers", 0) ? 1 : 0;
     g_fps      = ini_int("Video", "FrameRate", 60);
     g_scan     = ini_int("Video", "Scanlines", 0);
@@ -1283,6 +1326,8 @@ static void install(void)
     HOOKN("KERNEL32.dll", EscapeCommFunction);
     HOOKN("KERNEL32.dll", GetCommModemStatus);
     HOOKN("KERNEL32.dll", ClearCommError);
+    HOOK("USER32.dll", PostMessageA);
+    HOOK("KERNEL32.dll", ExitProcess);
     HOOK("d3d8.dll", Direct3DCreate8);
 }
 

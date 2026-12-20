@@ -35,6 +35,7 @@ static int  g_scan, g_scan_str = 40, g_scan_vert;
 static double g_scan_gap = 2.0, g_scan_thick = 1.0;     /* in game pixels, may be fractional (fullscreen draws them smoothly) */   /* [Video] scanline overlay */
 static int  g_forcetest;          /* debug: hold the test switch down */
 static int  g_windowed;
+static int  g_rot;               /* [Video] Rotation: 0, 90, 180 or 270 degrees counter-clockwise */
 static int  g_exclusive;          /* [Video] Exclusive: with Windowed=0, the game's own exclusive fullscreen instead of a borderless window */
 static int  g_winscale;
 static UINT g_adapter;            /* D3D8 adapter (monitor) to use, 0 = primary */
@@ -78,6 +79,11 @@ static const char DEFAULT_INI[] =
 "; monitor or graphics driver scales it; on a typical setup it keeps its 4:3 shape, but that depends on the\r\n"
 "; scaling setting), 0 = the borderless window above\r\n"
 "Exclusive=0\r\n"
+"\r\n"
+"; Rotation: 0 = off, 90 = turn the picture a quarter turn counter-clockwise (the game draws its vertical\r\n"
+"; picture on its side, so 90 stands it upright on a normal landscape screen), 270 = the other way, 180 = upside\r\n"
+"; down. The window follows the turned picture. Not used with exclusive fullscreen\r\n"
+"Rotation=0\r\n"
 "\r\n"
 "; window size multiplier for windowed mode\r\n"
 "WindowScale=1\r\n"
@@ -843,6 +849,117 @@ static void scan_overlay(HWND owner, int x, int y, int cw, int ch, int gw, int g
     logf_("scanlines: screen overlay %dx%d, every %.2f px, %.2f dark\n", cw, ch, P, D);
 }
 
+/* Rotation. The game is left alone: it draws its 640x480 frame into its own back buffer as always, and instead of presenting that, the
+   finished frame is copied to system memory, turned and scaled in software into a bitmap the size of the window, and drawn onto the window.
+   (An earlier version redirected the game's render target to a texture and drew that turned; the game's 3D scene came out wrong.) */
+static HWND g_rotwnd;                    /* the game's window while rotation is on, else NULL */
+static int  g_rcw, g_rch;                /* the window's client size, which is the turned picture's size */
+static IDirect3DSurface8 *g_rsys;        /* system-memory copy of the game's back buffer */
+static UINT g_rsw, g_rsh;
+static DWORD *g_rdib;                    /* the turned picture */
+static size_t g_rdibn;
+static int  g_rbad;                      /* the copy failed once: stop trying, present normally */
+
+static DWORD rot_lerp(DWORD a, DWORD b, DWORD t)                  /* t = 0..256 */
+{
+    const DWORD rb = (((a & 0xFF00FFu) * (256 - t) + (b & 0xFF00FFu) * t) >> 8) & 0xFF00FFu;
+    const DWORD g  = (((a & 0x00FF00u) * (256 - t) + (b & 0x00FF00u) * t) >> 8) & 0x00FF00u;
+    return rb | g;
+}
+
+static int rot_blit(IDirect3DDevice8 *dev)
+{
+    IDirect3DSurface8 *bb = NULL;
+    D3DSURFACE_DESC sd;
+    D3DLOCKED_RECT lr;
+    const int cw = g_rcw, ch = g_rch;
+    if (!g_rotwnd || cw < 8 || ch < 8 || g_rbad) return 0;
+    if (FAILED(IDirect3DDevice8_GetBackBuffer(dev, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return 0;
+    if (FAILED(IDirect3DSurface8_GetDesc(bb, &sd)) || (sd.Format != D3DFMT_X8R8G8B8 && sd.Format != D3DFMT_A8R8G8B8)) {
+        logf_("rotation: back buffer format %d is not 32-bit, rotation is off\n", (int)sd.Format);
+        IDirect3DSurface8_Release(bb); g_rbad = 1; return 0;
+    }
+    if (!g_rsys || g_rsw != sd.Width || g_rsh != sd.Height) {
+        if (g_rsys) { IDirect3DSurface8_Release(g_rsys); g_rsys = NULL; }
+        if (FAILED(IDirect3DDevice8_CreateImageSurface(dev, sd.Width, sd.Height, sd.Format, &g_rsys))) {
+            logf_("rotation: CreateImageSurface failed, rotation is off\n"); IDirect3DSurface8_Release(bb); g_rbad = 1; return 0;
+        }
+        g_rsw = sd.Width; g_rsh = sd.Height;
+    }
+    const HRESULT cr = IDirect3DDevice8_CopyRects(dev, bb, NULL, 0, g_rsys, NULL);
+    IDirect3DSurface8_Release(bb);
+    if (FAILED(cr)) { logf_("rotation: CopyRects from the back buffer failed (%08lX), rotation is off\n", (unsigned long)cr); g_rbad = 1; return 0; }
+    if (FAILED(IDirect3DSurface8_LockRect(g_rsys, &lr, NULL, D3DLOCK_READONLY))) return 0;
+
+    const int W = (int)g_rsw, H = (int)g_rsh, pitch = lr.Pitch / 4;
+    const DWORD *src = (const DWORD *)lr.pBits;
+    if (g_rdibn < (size_t)cw * ch) {
+        free(g_rdib); g_rdibn = (size_t)cw * ch; g_rdib = (DWORD *)malloc(g_rdibn * sizeof(DWORD));
+    }
+    if (!g_rdib) { IDirect3DSurface8_UnlockRect(g_rsys); return 0; }
+
+    // Where each output column / row samples the game's frame (bilinear, 8-bit weights). For 90 and 270 the game's x follows the output
+    // row and its y the output column; for 180 each follows its own.
+    const int swap = g_rot != 180;
+    static int *ci, *cf, *ri, *rf, tabw, tabh;
+    if (tabw < cw) { free(ci); free(cf); ci = (int *)malloc(cw * sizeof(int)); cf = (int *)malloc(cw * sizeof(int)); tabw = cw; }
+    if (tabh < ch) { free(ri); free(rf); ri = (int *)malloc(ch * sizeof(int)); rf = (int *)malloc(ch * sizeof(int)); tabh = ch; }
+    for (int ox = 0; ox < cw; ox++) {
+        const double X = (ox + 0.5) / cw;
+        const double u = swap ? (g_rot == 90 ? X : 1.0 - X) : 1.0 - X;     // 90: game y = X; 270: game y = 1 - X; 180: game x = 1 - X
+        double pos = u * (swap ? H : W) - 0.5, lim = (swap ? H : W) - 1;
+        if (pos < 0) pos = 0; if (pos > lim) pos = lim;
+        ci[ox] = (int)pos; cf[ox] = (int)((pos - ci[ox]) * 256.0 + 0.5);
+    }
+    for (int oy = 0; oy < ch; oy++) {
+        const double Y = (oy + 0.5) / ch;
+        const double v = swap ? (g_rot == 90 ? 1.0 - Y : Y) : 1.0 - Y;     // 90: game x = 1 - Y; 270: game x = Y; 180: game y = 1 - Y
+        double pos = v * (swap ? W : H) - 0.5, lim = (swap ? W : H) - 1;
+        if (pos < 0) pos = 0; if (pos > lim) pos = lim;
+        ri[oy] = (int)pos; rf[oy] = (int)((pos - ri[oy]) * 256.0 + 0.5);
+    }
+
+    // scanlines at the output's own resolution, smooth for fractional sizes (see scan_overlay)
+    static BYTE *sl; static int slw;
+    const int slen = g_scan_vert ? cw : ch;
+    int scans = g_scan && g_scan_str > 0;
+    if (scans) {
+        if (slw < slen) { free(sl); sl = (BYTE *)malloc(slen); slw = slen; }
+        const double sc = (double)cw / (swap ? H : W), P = g_scan_gap * sc, D = g_scan_thick * sc;
+        #define SL_UPTO(v) (floor((v) / P) * D + fmax(0.0, fmod((v), P) - (P - D)))
+        for (int p = 0; p < slen; p++) {
+            const double a = (SL_UPTO(p + 1.0) - SL_UPTO((double)p)) * (g_scan_str * 255 / 100.0) + 0.5;
+            sl[p] = (BYTE)(a > 255 ? 255 : a);
+        }
+        #undef SL_UPTO
+    }
+
+    for (int oy = 0; oy < ch; oy++) {
+        DWORD *dst = g_rdib + (size_t)oy * cw;
+        for (int ox = 0; ox < cw; ox++) {
+            int x0, y0, fx, fy;
+            if (swap) { x0 = ri[oy]; fx = rf[oy]; y0 = ci[ox]; fy = cf[ox]; }
+            else      { x0 = ci[ox]; fx = cf[ox]; y0 = ri[oy]; fy = rf[oy]; }
+            const int x1 = x0 + 1 < W ? x0 + 1 : x0, y1 = y0 + 1 < H ? y0 + 1 : y0;
+            const DWORD *r0 = src + (size_t)y0 * pitch, *r1 = src + (size_t)y1 * pitch;
+            DWORD c = rot_lerp(rot_lerp(r0[x0], r0[x1], (DWORD)fx), rot_lerp(r1[x0], r1[x1], (DWORD)fx), (DWORD)fy);
+            if (scans) {
+                const DWORD a = sl[g_scan_vert ? ox : oy];
+                if (a) { const DWORD k = 256 - (a + (a >> 7)); c = rot_lerp(0, c, k); }
+            }
+            dst[ox] = c;
+        }
+    }
+    IDirect3DSurface8_UnlockRect(g_rsys);
+
+    BITMAPINFO bi; memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = cw; bi.bmiHeader.biHeight = -ch;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    HDC dc = GetDC(g_rotwnd);
+    if (dc) { SetDIBitsToDevice(dc, 0, 0, (DWORD)cw, (DWORD)ch, 0, 0, 0, (UINT)ch, g_rdib, &bi, DIB_RGB_COLORS); ReleaseDC(g_rotwnd, dc); }
+    return 1;
+}
+
 static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
 {
     fix_format(pp);
@@ -851,7 +968,9 @@ static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
     int w = pp->BackBufferWidth ? (int)pp->BackBufferWidth : 640;
     int h = pp->BackBufferHeight ? (int)pp->BackBufferHeight : 480;
     const int s = g_winscale > 0 ? g_winscale : 1;
-    int cw = w * s, ch = h * s;                                  // the window's client size
+    const int rot = (g_rot && !(!g_windowed && g_exclusive)) ? g_rot : 0;     // the angle; rotation does not apply to exclusive fullscreen
+    const int lw = (rot == 90 || rot == 270) ? h : w, lh = (rot == 90 || rot == 270) ? w : h;     // the picture's size once turned
+    int cw = lw * s, ch = lh * s;                                // the window's client size
     RECT mon = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
     MONITORINFO mi = { sizeof mi };
     HMONITOR hm = g_d3d ? IDirect3D8_GetAdapterMonitor(g_d3d, g_adapter) : NULL;
@@ -859,8 +978,8 @@ static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
     if (borderless) {
         // the biggest picture of the game's own shape that fits the monitor, centred on a black backdrop
         const int mw = mon.right - mon.left, mh = mon.bottom - mon.top;
-        if ((long long)mw * h <= (long long)mh * w) { cw = mw; ch = (int)((long long)mw * h / w); }
-        else { ch = mh; cw = (int)((long long)mh * w / h); }
+        if ((long long)mw * lh <= (long long)mh * lw) { cw = mw; ch = (int)((long long)mw * lh / lw); }
+        else { ch = mh; cw = (int)((long long)mh * lw / lh); }
     }
     pp->Windowed = TRUE;
     pp->FullScreen_RefreshRateInHz = 0;
@@ -875,7 +994,7 @@ static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
         SetWindowPos(wnd, HWND_TOP, mon.left + ((mon.right - mon.left) - cw) / 2, mon.top + ((mon.bottom - mon.top) - ch) / 2,
                      cw, ch, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         SetWindowTextA(wnd, "HOMURA");
-        scan_overlay(wnd, mon.left + ((mon.right - mon.left) - cw) / 2, mon.top + ((mon.bottom - mon.top) - ch) / 2, cw, ch, w, h);
+        if (!rot) scan_overlay(wnd, mon.left + ((mon.right - mon.left) - cw) / 2, mon.top + ((mon.bottom - mon.top) - ch) / 2, cw, ch, w, h);
     } else if (wnd) {
         RECT rc = { 0, 0, cw, ch };
         LONG style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
@@ -889,7 +1008,8 @@ static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
         SetWindowPos(wnd, HWND_NOTOPMOST, x, y, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         SetWindowTextA(wnd, "HOMURA");
     }
-    logf_("d3d: %s %dx%d client, game %dx%d (x%d)\n", borderless ? "borderless" : "windowed", cw, ch, w, h, g_winscale);
+    g_rotwnd = rot ? wnd : NULL; g_rcw = cw; g_rch = ch; g_rbad = 0;
+    logf_("d3d: %s %dx%d client, game %dx%d (x%d, rotation %d)\n", borderless ? "borderless" : "windowed", cw, ch, w, h, g_winscale, rot);
 }
 
 /* ---- scanlines -------------------------------------------------------------------------------------------------- */
@@ -956,7 +1076,7 @@ static void draw_scanlines(IDirect3DDevice8 *dev)
     D3DSURFACE_DESC sd;
     D3DVIEWPORT8 oldvp, vp;
     DWORD block = 0;
-    if (!g_scan || g_scan_str <= 0 || (!g_windowed && !g_exclusive)) return;   // borderless fullscreen uses the screen-resolution overlay (scan_overlay)
+    if (!g_scan || g_scan_str <= 0 || (!g_windowed && !g_exclusive) || g_rotwnd) return;   // borderless fullscreen uses the screen-resolution overlay (scan_overlay)
     if (FAILED(IDirect3DDevice8_GetRenderTarget(dev, &rt)) || !rt) return;
     const HRESULT got = IDirect3DSurface8_GetDesc(rt, &sd);
     IDirect3DSurface8_Release(rt);
@@ -999,6 +1119,7 @@ static void frame_limit(void)
 
 static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DDevice8 *dev, const RECT *src, const RECT *dst, HWND wnd, const RGNDATA *rgn)
 {
+    if (g_rotwnd && rot_blit(dev)) { frame_limit(); return D3D_OK; }       // turned and drawn on the window instead of presenting
     draw_scanlines(dev);
     const HRESULT hr = oPresent(dev, src, dst, wnd, rgn);
     frame_limit();
@@ -1115,6 +1236,8 @@ static void install(void)
     }
     g_windowed = ini_int("Video", "Windowed", 1);
     g_exclusive = !g_windowed && ini_int("Video", "Exclusive", 0) != 0;
+    g_rot = ini_int("Video", "Rotation", 0);
+    if (g_rot != 0 && g_rot != 90 && g_rot != 180 && g_rot != 270) { logf_("rotation: %d is not 0, 90, 180 or 270, rotation is off\n", g_rot); g_rot = 0; }
     g_winscale = ini_int("Video", "WindowScale", 1);
     g_logjvs   = ini_int("Debug", "LogJVS", 0);
     g_forcetest = ini_int("Debug", "ForceTest", 0);

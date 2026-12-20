@@ -11,7 +11,7 @@ Everything needed to rebuild the PC shim and the English test menu tool, why the
 | Web patcher (`index.html`) | Working, the main way to patch: red effects in `game.exe`, recoloured blood sheets, bundles `dsound.dll`. Checked in the browser: its output equals the CLI tool's. |
 | Red effects / blood | Done and approved by the user: blood, kill clouds and the boss mist are red, the boss's poison gas stays green. See "Red blood and mist". |
 | Fullscreen | `Windowed=0` = a borderless window over the monitor (`Exclusive=1` instead gives the game's own exclusive fullscreen; the user tried it and the picture kept its 4:3 shape: `make_windowed` returns early, `ChangeDisplaySettingsA` is passed through, in-frame scanlines). Borderless, the picture at its own 4:3 shape (`backdrop_show` black window behind, which owns the game window so a click on a bar can't hide the game). |
-| Rotation | **Removed** (it garbled the 3D scene and was dropped at the user's request). The picture is drawn sideways. |
+| Rotation | `Rotation=0/90/180/270`, done in software on the finished frame (`rot_blit`), not by redirecting the game's render target. User-tested: 3D scene and aspect fine. |
 | `patch.py` / MiSTer files | Still the template (not part of this work). |
 
 Game: `game.exe` is a 32-bit PE (i386, GUI), "HOMURA Version 2.04JPN", build date 2005/06/28, from Skonec's SMPL engine (strings: `\Work\Skonec\Smpl\...`). It is a vertical (TATE) shooter drawn at 640x480, 16-bit, and the arcade shows it on a sideways monitor, which is why it draws on its side on a PC.
@@ -33,7 +33,7 @@ Game: `game.exe` is a 32-bit PE (i386, GUI), "HOMURA Version 2.04JPN", build dat
 
 Rebuild and deploy: `sh src/build.sh` (writes `release/dsound.dll`), then copy it to `roms/Homura/` for testing. The DLL cannot be overwritten while `game.exe` is running (the file is in use), so close the game first.
 
-The reference was the Giga Wing Generations shim (`D:\GitHub\Giga_Wing_Generations\shim_src`). Homura's shim started as a trimmed copy of it, then the scanline code was ported over later (a screen-rotation port was tried and removed, see below).
+The reference was the Giga Wing Generations shim (`D:\GitHub\Giga_Wing_Generations\shim_src`). Homura's shim started as a trimmed copy of it, then the scanline code was ported over later (its render-target rotation port was tried and replaced by a software one, see below).
 
 ## What the game needs (findings)
 
@@ -103,7 +103,7 @@ How it was found (reusable): a dev-only copy of the shim logged every draw (text
 - Keyboard Service/Test defaults were swapped on request and then swapped back. Do **not** flip the JVS bits: an attempt to send TEST on the service bit made the game report "SERVICE SWITCH ERROR". The shim's bits are right; F1 = Service, F2 = Test.
 - Key presses injected from a script (`keybd_event`) never reached the shim (`GetAsyncKeyState` + focus check), so input could not be tested that way. `ForceTest` was added to open the test menu without keys.
 - A `d3d8d.dll` string exists in the exe but is not needed.
-- **Rotation was removed.** The Giga Wing rotation port (game drawn into an off-screen texture, then turned onto the real back buffer) made Homura's 3D ground and buildings look wrong (flat ground, see-through rectangles); the game's own depth/stencil request (D24S8) was honoured, so the cause was never found. Frame limiter, probe DLL and exe patch were ruled out. If it is ever wanted again, start from a clean copy of the Giga Wing code and compare the two passes frame by frame.
+- **Rotation, second attempt.** The Giga Wing port (game drawn into an off-screen texture via a hooked `GetBackBuffer`, then drawn turned onto the real back buffer) made Homura's 3D ground and buildings look wrong (flat ground, see-through rectangles). The depth buffer was honoured (D24S8) and a `GetDepthStencilSurface` hook changed nothing measurable, so the cause was never found; a controlled frame comparison was not possible because two runs never show the same moment. So rotation was rebuilt without touching the game's drawing: in `hPresent` the back buffer is copied to a system-memory surface (`CopyRects`), turned and scaled with bilinear sampling into a bitmap the size of the window (`rot_blit`, scanlines applied there too) and drawn with `SetDIBitsToDevice`; the real `Present` is skipped while it works (and used as a fallback if the copy fails). A bug found on the way: the window size was worked out from a 0/1 flag instead of the angle, which squeezed the turned picture into 640x480.
 - Do not swap colours in the shim per draw (extra lag), and do not recolour a shared texture blindly (the same sprite is used with other tints); change the colour constants instead.
 - Single-stepping the game to trace colour writes breaks its serial I/O and file loading (error dialogs); use breakpoints on one function instead.
 - The Giga Wing English-menu patch (hard-coded addresses and string table) was deliberately not ported; its test menu is string based, Homura's is texture based.
@@ -117,7 +117,7 @@ Add an entry here whenever the shim, the tool or a finding changes: what changed
 - `576d3fa` Add Windows PC shim (dsound.dll)
 - `3638c9b` English test menu tool, ForceTest, input fixes
 - `3a70a5c` Restore keyboard defaults: F1 = Service, F2 = Test
-- `91116a5` Screen rotation and scanline overlay (rotation removed again later)
+- `91116a5` Screen rotation and scanline overlay (rotation replaced later by a software version)
 - `e15bb6c` Remove Button3/Button4, Bomb under Sword, drop Bomb comment
 - `4474066` 1 ms timer, no sleep on JVS reads that have data
 - Web patcher and red effects/blood tools (see `git log`)

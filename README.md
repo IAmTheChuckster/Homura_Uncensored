@@ -64,6 +64,7 @@ The web patcher above already includes this DLL. To get the shim on its own: **[
 - Emulates the JVS I/O board on COM2 (the arcade's input board), driven by XInput pads, generic USB pads and the keyboard. The first connected pad is player 1 whatever slot it is in; `SwapPlayers=1` swaps players.
 - Redirects the `D:\HMR_RANK.dat`, `D:\HMR_SYS.dat` and `D:\income.log` saves into a `save\` folder next to `game.exe`.
 - Runs in a window by default (`Windowed=0` for fullscreen: a borderless window over the monitor with the picture kept at its own 4:3 shape and black bars at the sides, whatever the monitor's shape); add `Exclusive=1` for the game's own exclusive fullscreen instead (the display is switched to 640x480 and scaled by the monitor or graphics driver; on a typical setup it keeps its 4:3 shape, but that depends on the scaling setting) and blocks the game's cursor and display-mode grabs while windowed.
+- **Screen rotation** (`Rotation=90`): HOMURA is a vertical game that the arcade shows on a sideways monitor, so it draws on its side. `90` stands it upright on a normal landscape screen, `270` turns it the other way, `180` is upside down, `0` is off (the default). The window, or the borderless fullscreen picture, follows the turned shape. It is done in software on the finished frame (the game's own drawing is not touched), so it costs a little CPU, and it is not used with `Exclusive=1`.
 - Limits the frame rate (`FrameRate=60`, windowed and fullscreen) because the game has no vsync in a window and otherwise runs too fast.
 - Supports picking a monitor (`Monitor=`).
 - **Scanlines** (`Scanlines=1`): dark lines over the picture, with `ScanlineStrength` (0-100), `ScanlineSpacing`, `ScanlineThickness` and `ScanlineDirection`. In a window they are drawn on the game's own picture; in fullscreen on a click-through overlay at the screen's own resolution, with a whole number of pixels between the lines, so they stay even on any monitor. `ScanlineSpacing` (1 or more) and `ScanlineThickness` (more than 0 and less than the spacing) are in pixels of the game's own 640x480 frame and accept decimals such as `2.5`; fullscreen draws them smoothly, a window rounds them to whole pixels. A too-big value is clamped and noted in the log, so raise the spacing for thicker lines; `ScanlineThickness=0` draws no lines. `Scanlines=0` (the default) turns them off.
@@ -81,7 +82,7 @@ The web patcher above already includes this DLL. To get the shim on its own: **[
 | Service / Test menu | F1 / F2 | RS / LS (stick clicks) |
 | Quit | Esc | - |
 
-Generic USB pads use button numbers set in the `[Joystick]` section. HOMURA is a vertical (TATE) game, so its picture is drawn sideways at 640x480 (turn the monitor, or use your display driver's rotation). Logging is off by default (no log file is written). Set `Log=1` under `[Debug]` to write `homura_shim.log`, and `LogJVS=1` as well to log the I/O traffic.
+Generic USB pads use button numbers set in the `[Joystick]` section. HOMURA is a vertical (TATE) game, so its picture is drawn sideways at 640x480: set `Rotation=90` in `homura_shim.ini` to stand it upright, or turn the monitor. Logging is off by default (no log file is written). Set `Log=1` under `[Debug]` to write `homura_shim.log`, and `LogJVS=1` as well to log the I/O traffic.
 
 ### English test menu
 

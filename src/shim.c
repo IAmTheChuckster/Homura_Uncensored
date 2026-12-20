@@ -35,6 +35,7 @@ static int  g_scan, g_scan_str = 40, g_scan_vert;
 static double g_scan_gap = 2.0, g_scan_thick = 1.0;     /* in game pixels, may be fractional (fullscreen draws them smoothly) */   /* [Video] scanline overlay */
 static int  g_forcetest;          /* debug: hold the test switch down */
 static int  g_windowed;
+static int  g_exclusive;          /* [Video] Exclusive: with Windowed=0, the game's own exclusive fullscreen instead of a borderless window */
 static int  g_winscale;
 static UINT g_adapter;            /* D3D8 adapter (monitor) to use, 0 = primary */
 static int  g_fps = 60;           /* frame limiter, 0 = off */
@@ -73,6 +74,11 @@ static const char DEFAULT_INI[] =
 "; (black bars at the sides, whatever the monitor's shape)\r\n"
 "Windowed=1\r\n"
 "\r\n"
+"; with Windowed=0: 1 = the game's own exclusive fullscreen (the display is switched to 640x480 and the\r\n"
+"; monitor or graphics driver scales it; on a typical setup it keeps its 4:3 shape, but that depends on the\r\n"
+"; scaling setting), 0 = the borderless window above\r\n"
+"Exclusive=0\r\n"
+"\r\n"
 "; window size multiplier for windowed mode\r\n"
 "WindowScale=1\r\n"
 "\r\n"
@@ -104,15 +110,15 @@ static const char DEFAULT_INI[] =
 "[Pad]\r\n"
 "; XInput (Xbox-style) pads, player 1 = first pad, player 2 = second.\r\n"
 "; Values: A B X Y LB RB LT RT BACK START LS RS (empty = unused)\r\n"
-"Shot=A\r\n"
-"Sword=B\r\n"
-"Bomb=RB\r\n"
+"Shot=Y\r\n"
+"Sword=X\r\n"
+"Bomb=A\r\n"
 "\r\n"
 "Start=START\r\n"
-"Coin=BACK\r\n"
+"Coin=LT\r\n"
 "\r\n"
-"Service=\r\n"
-"Test=\r\n"
+"Service=RS\r\n"
+"Test=LS\r\n"
 "\r\n"
 "; left stick dead zone, 0-32767 (d-pad always works)\r\n"
 "DeadZone=12000\r\n"
@@ -638,7 +644,7 @@ static BOOL WINAPI hSetCursorPos(int x, int y) { (void)x; (void)y; return g_wind
 static int  WINAPI hShowCursor(BOOL show) { return ShowCursor(g_windowed ? TRUE : show); }
 static LONG WINAPI hChangeDisplaySettingsA(DEVMODEA *dm, DWORD fl)
 {
-    if (g_windowed) { logf_("ChangeDisplaySettingsA blocked\n"); return DISP_CHANGE_SUCCESSFUL; }
+    if (!g_exclusive) { logf_("ChangeDisplaySettingsA blocked\n"); return DISP_CHANGE_SUCCESSFUL; }      // a window or borderless fullscreen keeps the desktop mode
     return ChangeDisplaySettingsA(dm, fl);
 }
 
@@ -840,6 +846,7 @@ static void scan_overlay(HWND owner, int x, int y, int cw, int ch, int gw, int g
 static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
 {
     fix_format(pp);
+    if (!g_windowed && g_exclusive) return;                      // exclusive fullscreen: the game's own mode, untouched
     const int borderless = !g_windowed;                          // fullscreen: a borderless window over the monitor
     int w = pp->BackBufferWidth ? (int)pp->BackBufferWidth : 640;
     int h = pp->BackBufferHeight ? (int)pp->BackBufferHeight : 480;
@@ -949,7 +956,7 @@ static void draw_scanlines(IDirect3DDevice8 *dev)
     D3DSURFACE_DESC sd;
     D3DVIEWPORT8 oldvp, vp;
     DWORD block = 0;
-    if (!g_scan || g_scan_str <= 0 || !g_windowed) return;       // fullscreen uses the screen-resolution overlay (scan_overlay)
+    if (!g_scan || g_scan_str <= 0 || (!g_windowed && !g_exclusive)) return;   // borderless fullscreen uses the screen-resolution overlay (scan_overlay)
     if (FAILED(IDirect3DDevice8_GetRenderTarget(dev, &rt)) || !rt) return;
     const HRESULT got = IDirect3DSurface8_GetDesc(rt, &sd);
     IDirect3DSurface8_Release(rt);
@@ -1107,6 +1114,7 @@ static void install(void)
         g_log = fopen(logpath, "w");
     }
     g_windowed = ini_int("Video", "Windowed", 1);
+    g_exclusive = !g_windowed && ini_int("Video", "Exclusive", 0) != 0;
     g_winscale = ini_int("Video", "WindowScale", 1);
     g_logjvs   = ini_int("Debug", "LogJVS", 0);
     g_forcetest = ini_int("Debug", "ForceTest", 0);
@@ -1133,7 +1141,7 @@ static void install(void)
     load_input_config();
     /* joystick scan is deferred to the first input poll: WinMM joy* calls are not safe under the loader lock in DllMain */
     g_joyid[0] = g_joyid[1] = (UINT)-1; g_joyscan = GetTickCount() - 10000;
-    logf_("homura_shim: dir %s, save %s, windowed %d\n", g_dir, g_savedir, g_windowed);
+    logf_("homura_shim: dir %s, save %s, windowed %d, exclusive %d\n", g_dir, g_savedir, g_windowed, g_exclusive);
 
     HOOK("KERNEL32.dll", CreateFileA);
     HOOK("KERNEL32.dll", WriteFile);

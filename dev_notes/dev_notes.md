@@ -10,7 +10,7 @@ Everything needed to rebuild the PC shim and the English test menu tool, why the
 | English test menu tool | Working, checked in game for the main menu. Committed. |
 | Web patcher (`index.html`) | Working, the main way to patch: red effects in `game.exe`, recoloured blood sheets, bundles `dsound.dll`. Checked in the browser: its output equals the CLI tool's. |
 | Red effects / blood | Done and approved by the user: blood, kill clouds and the boss mist are red, the boss's poison gas stays green. See "Red blood and mist". |
-| Fullscreen | `Windowed=0` = a borderless window over the monitor, the picture at its own 4:3 shape (`backdrop_show` black window behind, which owns the game window so a click on a bar can't hide the game). |
+| Fullscreen | `Windowed=0` = a borderless window over the monitor (`Exclusive=1` instead gives the game's own exclusive fullscreen; the user tried it and the picture kept its 4:3 shape: `make_windowed` returns early, `ChangeDisplaySettingsA` is passed through, in-frame scanlines). Borderless, the picture at its own 4:3 shape (`backdrop_show` black window behind, which owns the game window so a click on a bar can't hide the game). |
 | Rotation | **Removed** (it garbled the 3D scene and was dropped at the user's request). The picture is drawn sideways. |
 | `patch.py` / MiSTer files | Still the template (not part of this work). |
 
@@ -53,7 +53,7 @@ It patches `game.exe`'s import table (IAT) in memory when `dsound.dll` is loaded
   - The reply for each poll is `01 | 01 | system byte | P1 byte0 byte1 | P2 byte0 byte1 | 01 | coin slot 1 (2 bytes) | coin slot 2 (2 bytes)`.
 - **Inputs:** XInput pads, WinMM joysticks and the keyboard (player 1 only, only while the game window has focus). Defaults are in `DEFAULT_INI` in `shim.c`; `homura_shim.ini` is written next to `game.exe` on first run.
   - Inputs now: Up/Down/Left/Right, **Shot**, **Sword**, **Bomb**, Start, Coin, Service, Test. **Bomb** presses Shot and Sword together (it is not sent to the game as its own button). Button3/Button4 were removed.
-  - Default keyboard: arrows, Z = Shot, X = Sword, A = Bomb, 1 = Start, 5 = Coin, F1 = Service, F2 = Test, Esc = Quit (terminates the process). Default pad: A = Shot, B = Sword, RB = Bomb, Start, Back = Coin.
+  - Default keyboard: arrows, Z = Shot, X = Sword, A = Bomb, 1 = Start, 5 = Coin, F1 = Service, F2 = Test, Esc = Quit (terminates the process). Default pad: Y = Shot, X = Sword, A = Bomb, Start, LT = Coin, RS = Service, LS = Test.
   - **Player assignment:** the first connected XInput pad is player 1 whatever slot it is in, and the first WinMM joystick is player 1. The original code read slot 0 only; the user's pad was on slot 1 (log: `XInput slots P1=1`), so it was being read as player 2 and the game started a P2 game from coin slot 2. `SwapPlayers=1` swaps players.
 - **Video** (`make_windowed`, `hCreateDevice`, `hReset`, `hPresent`):
   - Windowed by default (`Windowed=1`), window size follows the back buffer, `WindowScale`, `Monitor`.

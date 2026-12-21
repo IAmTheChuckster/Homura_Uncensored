@@ -365,7 +365,7 @@ static void font_print(void *f, const char *t) { ((FontPrint_t)(*(void ***)f)[0x
  * "> X <" and gold when picked */
 static void menu_print(void *f)
 {
-    static const char *const LABEL[2] = { "ORIGINAL ARCADE", "ARRANGE" };
+    static const char *const LABEL[2] = { "ORIGINAL ARCADE", "ARRANGE MODE" };
     for (int i = 0; i < 2; i++) {
         char t[40], l[32];
         int n, left;

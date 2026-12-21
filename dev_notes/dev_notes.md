@@ -99,6 +99,15 @@ Goal: make the green blood red. Textures alone were not enough, because many eff
 
 How it was found (reusable): a dev-only copy of the shim logged every draw (texture hash, vertex colour, blend state, per second), the particle-create arguments (via an int3 vectored handler) and the caller chain of chosen draws; a script played the game by itself (`Autoplay`, never committed). Match a draw to a `.bin` by comparing the dumped texture with the DDS data after its 128-byte header.
 
+## Mode select (ORIGINAL ARCADE / ARRANGE)
+
+- The title screen's "PRESS START BUTTON / TO START !" is not a texture: it is text printed by the credit overlay at `0x493500` in a monospaced font. The shim patches the two print sites in memory at load (`menu_init`, after checking the original bytes): coin play `0x4936A0` (25 bytes) and free play `0x493650` (47 bytes) become `push esi; call menu_hook_*; add esp,4; nop...`. The hook prints the two choices through the game's font object (vtable +0x40 = set colour r,g,b,a, thiscall; +0x48 = print, cdecl with the object as first argument), the picked one gold (1, 0.78, 0.12) with `> <`, a blank line between, then resets the colour to white.
+- Overlay state `[0x56F1E0]`: 6 = boot, 3 = attract/no credit text, 0 = credit in (text shown), 1 = Start pressed and the credit taken (about a second), then 3 again. `[0x56F1C4]`/`[0x56F1D8]` = credits, `[0x64BDE4]` = 0 free play / 1 coin play.
+- Input: `mode_poll` runs on every JVS switch poll; a fresh Up/Down/Left/Right press from either player toggles the choice while the state is 0. The 0 -> 1 transition is the start of a game: `g_mode` = the choice and `apply_mode` applies (ARRANGE) or takes back (ORIGINAL) the entries of `ARR_PATCHES`. That table is empty so far: no arrange mods exist yet. Each entry checks the original bytes before it writes.
+- Verified in game (dev build with scripted coin/direction/Start): the text shows both choices, a direction press moves the `> <` marker, Start starts the game (tutorial screen). Not verified: P2 pad, free-play mode, the second Start-with-Arrange path doing anything (nothing to apply yet).
+- The red blood patch is in `game.exe` on disk, so ORIGINAL ARCADE does not turn it off.
+- `src/build.sh` has CRLF line endings after a Windows checkout and fails under WSL (`set: Illegal option -`); run the `i686-w64-mingw32-gcc` line by hand or strip the CRs.
+
 ## Mistakes and dead ends (do not repeat)
 
 - Keyboard Service/Test defaults were swapped on request and then swapped back. Do **not** flip the JVS bits: an attempt to send TEST on the service bit made the game report "SERVICE SWITCH ERROR". The shim's bits are right; F1 = Service, F2 = Test.

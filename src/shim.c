@@ -33,7 +33,7 @@ static FILE *g_log;
 static int  g_logjvs;
 static int  g_scan, g_scan_str = 40, g_scan_vert;
 static double g_scan_gap = 2.0, g_scan_thick = 1.0;     /* in game pixels, may be fractional (fullscreen draws them smoothly) */   /* [Video] scanline overlay */
-static int  g_testen;             /* [Game] TestMenu=English: load the test menu sheets from data\testmode_en when they exist */
+static int  g_testen;             /* [Game] TestMenuLanguage=1 (English): load the test menu sheets from data\testmode_en when they exist */
 static int  g_forcetest;          /* debug: hold the test switch down */
 static int  g_windowed;
 static int  g_rot;               /* [Video] Rotation: 0, 90, 180 or 270 degrees counter-clockwise */
@@ -168,8 +168,8 @@ static const char DEFAULT_INI[] =
 "Test=71\r\n"
 "\r\n"
 "[Game]\r\n"
-"; Test menu language: English or Japanese. English uses the sheets in data\\testmode_en (added by the web patcher).\r\n"
-"TestMenu=English\r\n"
+"; Test menu language: 0 = Japanese, 1 = English (uses the sheets in data\\testmode_en, added by the web patcher).\r\n"
+"TestMenuLanguage=1\r\n"
 "\r\n"
 "[Debug]\r\n"
 "; 1 = write homura_shim.log (monitors, pads, failed file opens, errors). Off by default.\r\n"
@@ -340,6 +340,127 @@ static unsigned read_player(int p)
 }
 
 /* ================================================================== */
+/* ORIGINAL ARCADE / ARRANGE choice                                    */
+/* ================================================================== */
+/* The "PRESS START BUTTON TO START !" text on the title screen is printed by the credit overlay
+ * (0x493500) while its state (0x56F1E0) is 0. The shim patches the two places that print it (coin play at
+ * 0x4936A0, free play at 0x493650) in memory (game.exe on disk is untouched) to call menu_hook_*, which
+ * prints the two choices through the game's own font object, the picked one in gold. The directions pick,
+ * Start confirms (the game's own Start handling is untouched): when the overlay state goes 0 -> 1 (credit
+ * taken, game starting) the highlighted choice becomes the mode of that game. */
+#define HMR_OVL_STATE (*(volatile int *)0x56F1E0)
+static int g_menu_ok;        /* the print sites were found as expected and are patched */
+static int g_sel;            /* 0 = ORIGINAL ARCADE, 1 = ARRANGE (highlighted on the title screen) */
+static int g_mode;           /* mode of the game that is running / was last started */
+
+/* font object (this = esi in the overlay): vtable +0x40 = set colour (r, g, b, a; thiscall, callee pops),
+ * +0x48 = print (this, text; cdecl) */
+typedef void (__attribute__((thiscall)) *FontColor_t)(void *self, float r, float g, float b, float a);
+typedef void (__attribute__((cdecl)) *FontPrint_t)(void *self, const char *text);
+
+static void font_color(void *f, float r, float g, float b) { ((FontColor_t)(*(void ***)f)[0x40 / 4])(f, r, g, b, 1.0f); }
+static void font_print(void *f, const char *t) { ((FontPrint_t)(*(void ***)f)[0x48 / 4])(f, t); }
+
+/* the two choices, 28 columns like the game's own text, centred about column 13, with a blank line between;
+ * "> X <" and gold when picked */
+static void menu_print(void *f)
+{
+    static const char *const LABEL[2] = { "ORIGINAL ARCADE", "ARRANGE" };
+    for (int i = 0; i < 2; i++) {
+        char t[40], l[32];
+        int n, left;
+        snprintf(l, sizeof l, g_sel == i ? "> %s <" : "%s", LABEL[i]);
+        n = (int)strlen(l);
+        left = 13 - n / 2;
+        memset(t, ' ', 28);
+        memcpy(t + left, l, (size_t)n);
+        strcpy(t + 28, i == 0 ? "\n\n" : "\n");
+        if (g_sel == i) font_color(f, 1.0f, 0.78f, 0.12f); else font_color(f, 1.0f, 1.0f, 1.0f);
+        font_print(f, t);
+    }
+    font_color(f, 1.0f, 1.0f, 1.0f);
+}
+
+static void __attribute__((cdecl)) menu_hook_coin(void *f) { menu_print(f); }
+static void __attribute__((cdecl)) menu_hook_free(void *f)
+{
+    font_print(f, (const char *)0x5363D8);       /* "- FREE PLAY -" and its blank line, as before */
+    font_print(f, (const char *)0x5363F8);
+    menu_print(f);
+}
+
+static void mem_write(DWORD addr, const void *src, int len)
+{
+    DWORD old;
+    if (!VirtualProtect((void *)(ULONG_PTR)addr, len, PAGE_EXECUTE_READWRITE, &old)) return;
+    memcpy((void *)(ULONG_PTR)addr, src, len);
+    VirtualProtect((void *)(ULONG_PTR)addr, len, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), (void *)(ULONG_PTR)addr, len);
+}
+
+/* replace "len" bytes at addr (checked against orig) with: push esi; call hook; add esp,4; nops */
+static int hook_site(DWORD addr, const BYTE *orig, int len, void *hook)
+{
+    BYTE code[64];
+    if (memcmp((const void *)(ULONG_PTR)addr, orig, (size_t)len)) return 0;
+    memset(code, 0x90, (size_t)len);
+    code[0] = 0x56;                                           /* push esi */
+    code[1] = 0xE8;                                           /* call rel32 */
+    *(DWORD *)(code + 2) = (DWORD)((ULONG_PTR)hook - (addr + 6));
+    code[6] = 0x83; code[7] = 0xC4; code[8] = 0x04;           /* add esp, 4 */
+    mem_write(addr, code, len);
+    return 1;
+}
+
+/* Arrange mods: in-memory edits of game.exe applied when an ARRANGE game starts and taken back when an
+ * ORIGINAL ARCADE game starts. Each entry checks the original bytes first. (No arrange mods yet.) */
+typedef struct { DWORD addr; int len; BYTE orig[8], arrange[8]; } ArrPatch;
+static const ArrPatch ARR_PATCHES[] = { { 0, 0, {0}, {0} } };
+
+static void apply_mode(int arrange)
+{
+    for (const ArrPatch *a = ARR_PATCHES; a->len; a++) {
+        const BYTE *cur = (const BYTE *)(ULONG_PTR)a->addr;
+        const BYTE *want = arrange ? a->arrange : a->orig, *was = arrange ? a->orig : a->arrange;
+        if (!memcmp(cur, want, a->len)) continue;
+        if (memcmp(cur, was, a->len)) { logf_("mode: %08X is not what was expected, left alone\n", (unsigned)a->addr); continue; }
+        mem_write(a->addr, want, a->len);
+    }
+}
+
+static void menu_init(void)
+{
+    static const BYTE COIN[] = { 0x8B,0x06,0x68,0x58,0x64,0x53,0x00,0x56,0xFF,0x50,0x48,0x8B,0x0E,0x68,0x78,0x64,0x53,0x00,0x56,0xFF,0x51,0x48,0x83,0xC4,0x10 };
+    static const BYTE FREE[] = { 0x8B,0x06,0x68,0xD8,0x63,0x53,0x00,0x56,0xFF,0x50,0x48,0x8B,0x0E,0x68,0xF8,0x63,0x53,0x00,0x56,0xFF,0x51,0x48,
+                                 0x8B,0x16,0x68,0x18,0x64,0x53,0x00,0x56,0xFF,0x52,0x48,0x8B,0x06,0x68,0x38,0x64,0x53,0x00,0x56,0xFF,0x50,0x48,0x83,0xC4,0x20 };
+    int a = hook_site(0x4936A0, COIN, sizeof COIN, (void *)menu_hook_coin);
+    int b = hook_site(0x493650, FREE, sizeof FREE, (void *)menu_hook_free);
+    g_menu_ok = a && b;
+    if (!g_menu_ok) logf_("mode select: title text code not as expected (coin %d, free %d)\n", a, b);
+}
+
+/* called on every I/O poll with the directions held by either player */
+static void mode_poll(unsigned held)
+{
+    static unsigned prev;
+    static int prevstate = -1;
+    const unsigned dirs = (1u << IN_UP) | (1u << IN_DOWN) | (1u << IN_LEFT) | (1u << IN_RIGHT);
+    unsigned fresh = (held & dirs) & ~prev;
+    int st;
+
+    if (!g_menu_ok) return;
+    prev = held;
+    st = HMR_OVL_STATE;
+    if (fresh && st == 0) g_sel ^= 1;
+    if (prevstate == 0 && st == 1) {                         /* Start pressed with a credit: the game begins */
+        g_mode = g_sel;
+        apply_mode(g_mode);
+        logf_("mode: %s\n", g_mode ? "ARRANGE" : "ORIGINAL ARCADE");
+    }
+    prevstate = st;
+}
+
+/* ================================================================== */
 /* JVS I/O board emulation                                             */
 /* ================================================================== */
 #define FAKE_COM ((HANDLE)(ULONG_PTR)0x4A565331)   /* "JVS1" */
@@ -442,6 +563,7 @@ static void jvs_request(BYTE node, const BYTE *d, int n)
     if (GetTickCount() - g_joyscan > 3000) { scan_joysticks(); g_joyscan = GetTickCount(); }
     unsigned p0 = read_player(g_swap), p1 = read_player(!g_swap);
     poll_coins(p0, p1);
+    mode_poll(p0 | p1);
 
     while (i < n) {
         BYTE cmd = d[i++];
@@ -1283,7 +1405,7 @@ static void install(void)
     g_winscale = ini_int("Video", "WindowScale", 1);
     g_logjvs   = ini_int("Debug", "LogJVS", 0);
     g_forcetest = ini_int("Debug", "ForceTest", 0);
-    { char tm[32]; GetPrivateProfileStringA("Game", "TestMenu", "English", tm, sizeof tm, g_ini); g_testen = !lstrcmpiA(tm, "English"); }
+    g_testen   = ini_int("Game", "TestMenuLanguage", 1) != 0;
     g_swap     = ini_int("Pad", "SwapPlayers", 0) ? 1 : 0;
     g_fps      = ini_int("Video", "FrameRate", 60);
     g_scan     = ini_int("Video", "Scanlines", 0);
@@ -1329,6 +1451,7 @@ static void install(void)
     HOOK("USER32.dll", PostMessageA);
     HOOK("KERNEL32.dll", ExitProcess);
     HOOK("d3d8.dll", Direct3DCreate8);
+    menu_init();
 }
 
 /* ================================================================== */

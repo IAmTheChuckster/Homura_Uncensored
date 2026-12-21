@@ -340,7 +340,7 @@ static unsigned read_player(int p)
 }
 
 /* ================================================================== */
-/* ORIGINAL ARCADE / ARRANGE choice                                    */
+/* UNCENSORED ARCADE / ARRANGE choice                                    */
 /* ================================================================== */
 /* The "PRESS START BUTTON TO START !" text on the title screen is printed by the credit overlay
  * (0x493500) while its state (0x56F1E0) is 0. The shim patches the two places that print it (coin play at
@@ -350,7 +350,7 @@ static unsigned read_player(int p)
  * taken, game starting) the highlighted choice becomes the mode of that game. */
 #define HMR_OVL_STATE (*(volatile int *)0x56F1E0)
 static int g_menu_ok;        /* the print sites were found as expected and are patched */
-static int g_sel;            /* 0 = ORIGINAL ARCADE, 1 = ARRANGE (highlighted on the title screen) */
+static int g_sel;            /* 0 = UNCENSORED ARCADE, 1 = ARRANGE (highlighted on the title screen) */
 static int g_mode;           /* mode of the game that is running / was last started */
 
 /* font object (this = esi in the overlay): vtable +0x40 = set colour (r, g, b, a; thiscall, callee pops),
@@ -365,7 +365,7 @@ static void font_print(void *f, const char *t) { ((FontPrint_t)(*(void ***)f)[0x
  * "> X <" and gold when picked */
 static void menu_print(void *f)
 {
-    static const char *const LABEL[2] = { "ORIGINAL ARCADE", "ARRANGE MODE" };
+    static const char *const LABEL[2] = { "UNCENSORED ARCADE", "ARRANGE MODE" };
     for (int i = 0; i < 2; i++) {
         char t[40], l[32];
         int n, left;
@@ -413,7 +413,7 @@ static int hook_site(DWORD addr, const BYTE *orig, int len, void *hook)
 }
 
 /* Arrange mods: in-memory edits of game.exe applied when an ARRANGE game starts and taken back when an
- * ORIGINAL ARCADE game starts. Each entry checks the original bytes first. (No arrange mods yet.) */
+ * UNCENSORED ARCADE game starts. Each entry checks the original bytes first. (No arrange mods yet.) */
 typedef struct { DWORD addr; int len; BYTE orig[8], arrange[8]; } ArrPatch;
 static const ArrPatch ARR_PATCHES[] = { { 0, 0, {0}, {0} } };
 
@@ -455,7 +455,7 @@ static void mode_poll(unsigned held)
     if (prevstate == 0 && st == 1) {                         /* Start pressed with a credit: the game begins */
         g_mode = g_sel;
         apply_mode(g_mode);
-        logf_("mode: %s\n", g_mode ? "ARRANGE" : "ORIGINAL ARCADE");
+        logf_("mode: %s\n", g_mode ? "ARRANGE" : "UNCENSORED ARCADE");
     }
     prevstate = st;
 }

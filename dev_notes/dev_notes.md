@@ -11,7 +11,7 @@ Everything needed to rebuild the PC shim and the English test menu tool, why the
 | Web patcher (`index.html`) | Working, the main way to patch: red effects in `game.exe`, recoloured blood sheets, bundles `dsound.dll`. Checked in the browser: its output equals the CLI tool's. |
 | Red effects / blood | Done and approved by the user: blood, kill clouds and the boss mist are red, the boss's poison gas stays green. See "Red blood and mist". |
 | Fullscreen | `Windowed=0` = a borderless window over the monitor (`Exclusive=1` instead gives the game's own exclusive fullscreen; the user tried it and the picture kept its 4:3 shape: `make_windowed` returns early, `ChangeDisplaySettingsA` is passed through, in-frame scanlines). Borderless, the picture at its own 4:3 shape (`backdrop_show` black window behind, which owns the game window so a click on a bar can't hide the game). |
-| Rotation | `Rotation=0/90/180/270`, done in software on the finished frame (`rot_blit`), not by redirecting the game's render target. User-tested: 3D scene and aspect fine. |
+| Rotation | `TateMode=0/1` (0 = 90 degrees, 1 = as drawn, the default), done in software on the finished frame (`rot_blit`), not by redirecting the game's render target. User-tested: 3D scene and aspect fine. |
 | `patch.py` / MiSTer files | Still the template (not part of this work). |
 
 Game: `game.exe` is a 32-bit PE (i386, GUI), "HOMURA Version 2.04JPN", build date 2005/06/28, from Skonec's SMPL engine (strings: `\Work\Skonec\Smpl\...`). It is a vertical (TATE) shooter drawn at 640x480, 16-bit, and the arcade shows it on a sideways monitor, which is why it draws on its side on a PC.
@@ -99,14 +99,21 @@ Goal: make the green blood red. Textures alone were not enough, because many eff
 
 How it was found (reusable): a dev-only copy of the shim logged every draw (texture hash, vertex colour, blend state, per second), the particle-create arguments (via an int3 vectored handler) and the caller chain of chosen draws; a script played the game by itself (`Autoplay`, never committed). Match a draw to a `.bin` by comparing the dumped texture with the DDS data after its 128-byte header.
 
-## Mode select (UNCENSORED ARCADE / ARRANGE)
+## Mode select (removed)
 
-- The title screen's "PRESS START BUTTON / TO START !" is not a texture: it is text printed by the credit overlay at `0x493500` in a monospaced font. The shim patches the two print sites in memory at load (`menu_init`, after checking the original bytes): coin play `0x4936A0` (25 bytes) and free play `0x493650` (47 bytes) become `push esi; call menu_hook_*; add esp,4; nop...`. The hook prints the two choices through the game's font object (vtable +0x40 = set colour r,g,b,a, thiscall; +0x48 = print, cdecl with the object as first argument), the picked one gold (1, 0.78, 0.12) with `> <`, a blank line between, then resets the colour to white.
-- Overlay state `[0x56F1E0]`: 6 = boot, 3 = attract/no credit text, 0 = credit in (text shown), 1 = Start pressed and the credit taken (about a second), then 3 again. `[0x56F1C4]`/`[0x56F1D8]` = credits, `[0x64BDE4]` = 0 free play / 1 coin play.
-- Input: `mode_poll` runs on every JVS switch poll; a fresh Up/Down/Left/Right press from either player toggles the choice while the state is 0. The 0 -> 1 transition is the start of a game: `g_mode` = the choice and `apply_mode` applies (ARRANGE) or takes back (ORIGINAL) the entries of `ARR_PATCHES`. That table is empty so far: no arrange mods exist yet. Each entry checks the original bytes before it writes.
-- Verified in game (dev build with scripted coin/direction/Start): the text shows both choices, a direction press moves the `> <` marker, Start starts the game (tutorial screen). Not verified: P2 pad, free-play mode, the second Start-with-Arrange path doing anything (nothing to apply yet).
-- The red blood patch is in `game.exe` on disk, so UNCENSORED ARCADE does not turn it off.
-- `src/build.sh` has CRLF line endings after a Windows checkout and fails under WSL (`set: Illegal option -`); run the `i686-w64-mingw32-gcc` line by hand or strip the CRs.
+An UNCENSORED ARCADE / ARRANGE MODE choice on the title screen was built and then removed at the user's request (no arrange mods existed). The code is in commit `41cf5b1`. `src/build.sh` has CRLF line endings after a Windows checkout and fails under WSL; run the `i686-w64-mingw32-gcc` line by hand.
+
+## Embedding the shim in the web patcher
+
+After building the DLL run `python tools/embed_shim.py`: it puts `release/dsound.dll` and the default `homura_shim.ini` (`DEFAULT_INI` in `src/shim.c`) into `index.html`. The download adds both, so unzipping it replaces an existing ini.
+
+## 1920x1080 window (tried, taken out)
+
+A fixed 1920x1080 window with letterboxing was tried (software GDI drawing, then a Direct3D swap chain). The user found both choppy and asked for the old video code back. A copy is in `work/saved_1920/` (git-ignored). The user confirmed the old code is smooth again.
+
+## Smoothing
+
+- `[Video] Smoothing` (default 0). 0: `rot_blit` picks the nearest pixel; the as-drawn picture goes through plain `Present`, which the dev machine's driver already point-samples. 1: `rot_blit` is bilinear; the as-drawn picture is drawn by `gpu_blit` with linear filtering through an additional swap chain. The user confirmed play is smooth with 1.
 
 ## Mistakes and dead ends (do not repeat)
 
@@ -131,3 +138,7 @@ Add an entry here whenever the shim, the tool or a finding changes: what changed
 - `e15bb6c` Remove Button3/Button4, Bomb under Sword, drop Bomb comment
 - `4474066` 1 ms timer, no sleep on JVS reads that have data
 - Web patcher and red effects/blood tools (see `git log`)
+
+## Sword multiplier (from the code and play tests)
+- Value at 0x63EFC4: +1 per enemy locked by the sword; -1 every 300 frames; halved when (by timing) a new sword attack starts. Kill points are multiplied by it.
+- Shim readout: hooks the score HUD call at 0x4A4E5B; draws ":%d" (':' = the red x) with a font like the kill pop-ups' (ctor 0x485770, sheets 0x56A518), drawn after the HUD font through a copied vtable (+0x18).

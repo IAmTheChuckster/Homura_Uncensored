@@ -12,7 +12,7 @@ I did all the testing and planning.
 
 ## To Do
 
-Arrange Mode: the mode select is in (see below), the arrange mods themselves are still to be added
+Add an Arrange Mode
 
 ## Change Notes
 
@@ -65,10 +65,10 @@ Run `game.exe`. `homura_shim.ini` is created on first run so you can change the 
 ### What it does
 
 - Emulates the JVS I/O board on COM2 (the arcade's input board), driven by XInput pads, generic USB pads and the keyboard. The first connected pad is player 1 whatever slot it is in; `SwapPlayers=1` swaps players.
-- **Mode select**: after a coin, the title screen shows `UNCENSORED ARCADE` / `ARRANGE MODE` (the picked one in gold) in place of PRESS START BUTTON TO START. Up/Down (or Left/Right) picks, Start confirms. Uncensored Arcade starts the game as it is; Arrange starts it with the arrange mods.
 - Redirects the `D:\HMR_RANK.dat`, `D:\HMR_SYS.dat` and `D:\income.log` saves into a `save\` folder next to `game.exe`.
 - Runs in a window by default (`Windowed=0` for fullscreen: a borderless window over the monitor with the picture kept at its own 4:3 shape and black bars at the sides, whatever the monitor's shape); add `Exclusive=1` for the game's own exclusive fullscreen instead (the display is switched to 640x480 and scaled by the monitor or graphics driver; on a typical setup it keeps its 4:3 shape, but that depends on the scaling setting) and blocks the game's cursor and display-mode grabs while windowed.
-- **Screen rotation** (`Rotation=90`): HOMURA is a vertical game that the arcade shows on a sideways monitor, so it draws on its side. `90` stands it upright on a normal landscape screen, `270` turns it the other way, `180` is upside down, `0` is off (the default). The window, or the borderless fullscreen picture, follows the turned shape. It is done in software on the finished frame (the game's own drawing is not touched), so it costs a little CPU, and it is not used with `Exclusive=1`.
+- **Tate mode** (`TateMode`): HOMURA is a vertical game that the arcade shows on a sideways monitor, so it draws on its side. `0` stands it upright on a normal landscape screen; `1` (the default) leaves it as drawn, for a monitor turned on its side. The window, or the borderless fullscreen picture, follows the shape. Turning is done in software on the finished frame (the game's own drawing is not touched), so `0` costs a little CPU, and it is not used with `Exclusive=1`.
+- **Smoothing** (`Smoothing=0`, the default): sharp pixels. `1` smooths the picture as it is scaled up. Not used with `Exclusive=1`.
 - Limits the frame rate (`FrameRate=60`, windowed and fullscreen) because the game has no vsync in a window and otherwise runs too fast.
 - Supports picking a monitor (`Monitor=`).
 - **Scanlines** (`Scanlines=1`): dark lines over the picture, with `ScanlineStrength` (0-100), `ScanlineSpacing`, `ScanlineThickness` and `ScanlineDirection`. In a window they are drawn on the game's own picture; in fullscreen on a click-through overlay at the screen's own resolution, with a whole number of pixels between the lines, so they stay even on any monitor. `ScanlineSpacing` (1 or more) and `ScanlineThickness` (more than 0 and less than the spacing) are in pixels of the game's own 640x480 frame and accept decimals such as `2.5`; fullscreen draws them smoothly, a window rounds them to whole pixels. A too-big value is clamped and noted in the log, so raise the spacing for thicker lines; `ScanlineThickness=0` draws no lines. `Scanlines=0` (the default) turns them off.
@@ -86,7 +86,7 @@ Run `game.exe`. `homura_shim.ini` is created on first run so you can change the 
 | Service / Test menu | F1 / F2 | RS / LS (stick clicks) |
 | Quit | Esc | - |
 
-Generic USB pads use button numbers set in the `[Joystick]` section. HOMURA is a vertical (TATE) game, so its picture is drawn sideways at 640x480: set `Rotation=90` in `homura_shim.ini` to stand it upright, or turn the monitor. Logging is off by default (no log file is written). Set `Log=1` under `[Debug]` to write `homura_shim.log`, and `LogJVS=1` as well to log the I/O traffic.
+Generic USB pads use button numbers set in the `[Joystick]` section. HOMURA is a vertical (TATE) game, so its picture is drawn sideways at 640x480: the default `TateMode=1` in `homura_shim.ini` leaves it that way, for a monitor turned on its side.
 
 ### English test menu
 
@@ -109,3 +109,5 @@ To rebuild: `sh src/build.sh` (needs `i686-w64-mingw32-gcc`, e.g. in WSL). Sourc
 ## Disclaimer
 
 This repository contains fan-made tools for research and technical analysis: a compatibility shim (`dsound.dll`) that lets your own copy of HOMURA's Taito Type X `game.exe` run on a PC, and a script that repaints the test menu text of your own copy in English. The shim contains no code or data from the game; it only replaces some Windows calls while the game runs, and `game.exe` is not modified. The repository does not intentionally distribute the original game ROM, executable, or game assets, and the translation script changes only the files in the copy you point it at, keeping a backup. Users must obtain their own copy of the original game. This project is unofficial and is not affiliated with, endorsed by, or authorized by **Skonec Entertainment**, **Taito Corporation**, or any other developer, publisher or rights holder of HOMURA or the Type X hardware. All rights to the original game and its associated intellectual property remain with their respective rights holders. No license to third-party copyrighted material is granted by this repository. Use it at your own risk and only with software you legally own.
+
+**Multiplier readout:** while a sword multiplier is up, the shim shows it under the life icons (in the game's own "x" graphics), with a bar counting down to the next -1. It updates live.

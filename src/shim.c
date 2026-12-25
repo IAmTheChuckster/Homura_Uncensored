@@ -31,14 +31,15 @@ static char g_ini[MAX_PATH];
 static char g_savedir[MAX_PATH];  /* with trailing '\' */
 static FILE *g_log;
 static int  g_logjvs;
-static int  g_scan, g_scan_str = 40, g_scan_vert;
+static int  g_scan, g_scan_str = 50, g_scan_vert;
 static double g_scan_gap = 2.0, g_scan_thick = 1.0;     /* in game pixels, may be fractional (fullscreen draws them smoothly) */   /* [Video] scanline overlay */
 static int  g_testen;             /* [Game] TestMenuLanguage=1 (English): load the test menu sheets from data\testmode_en when they exist */
 static int  g_forcetest;          /* debug: hold the test switch down */
 static int  g_windowed;
-static int  g_rot;               /* [Video] Rotation: 0, 90, 180 or 270 degrees counter-clockwise */
+static int  g_rot;               /* degrees counter-clockwise: 90 with [Video] TateMode=0, else 0 */
 static int  g_exclusive;          /* [Video] Exclusive: with Windowed=0, the game's own exclusive fullscreen instead of a borderless window */
 static int  g_winscale;
+static int  g_smooth;                     /* [Video] Smoothing: 1 = blend neighbouring pixels when scaling, 0 = sharp pixels */
 static UINT g_adapter;            /* D3D8 adapter (monitor) to use, 0 = primary */
 static int  g_fps = 60;           /* frame limiter, 0 = off */
 static CRITICAL_SECTION g_logcs;
@@ -81,10 +82,13 @@ static const char DEFAULT_INI[] =
 "; scaling setting), 0 = the borderless window above\r\n"
 "Exclusive=0\r\n"
 "\r\n"
-"; Rotation: 0 = off, 90 = turn the picture a quarter turn counter-clockwise (the game draws its vertical\r\n"
-"; picture on its side, so 90 stands it upright on a normal landscape screen), 270 = the other way, 180 = upside\r\n"
-"; down. The window follows the turned picture. Not used with exclusive fullscreen\r\n"
-"Rotation=0\r\n"
+"; TateMode: 0 = the picture turned upright, for a normal landscape screen.\r\n"
+"; 1 = tate: the picture as the game draws it (on its side), for a monitor turned on its side.\r\n"
+"; The window follows the picture. Not used with exclusive fullscreen\r\n"
+"TateMode=1\r\n"
+"\r\n"
+"; 0 = sharp pixels (the default), 1 = smooth the picture as it is scaled up. Not used with exclusive fullscreen\r\n"
+"Smoothing=0\r\n"
 "\r\n"
 "; window size multiplier for windowed mode\r\n"
 "WindowScale=1\r\n"
@@ -96,11 +100,11 @@ static const char DEFAULT_INI[] =
 "; frame limiter, windowed and fullscreen (windowed has no vsync), 0 = off\r\n"
 "FrameRate=60\r\n"
 "\r\n"
-"; scanlines: dark lines drawn over the picture just before it is shown\r\n"
+"; Scanlines: 0 = off, 1 = on (dark lines drawn over the picture just before it is shown)\r\n"
 "Scanlines=0\r\n"
 "\r\n"
 "; how dark the lines are, 0-100\r\n"
-"ScanlineStrength=40\r\n"
+"ScanlineStrength=50\r\n"
 "\r\n"
 "; one line every this many pixels of the game's own 640x480 frame; decimals are fine (2.5, 3.25).\r\n"
 "; Fullscreen scales it up to the screen (3 = about 9 screen pixels on a 1440p monitor) and draws it\r\n"
@@ -340,127 +344,6 @@ static unsigned read_player(int p)
 }
 
 /* ================================================================== */
-/* UNCENSORED ARCADE / ARRANGE choice                                    */
-/* ================================================================== */
-/* The "PRESS START BUTTON TO START !" text on the title screen is printed by the credit overlay
- * (0x493500) while its state (0x56F1E0) is 0. The shim patches the two places that print it (coin play at
- * 0x4936A0, free play at 0x493650) in memory (game.exe on disk is untouched) to call menu_hook_*, which
- * prints the two choices through the game's own font object, the picked one in gold. The directions pick,
- * Start confirms (the game's own Start handling is untouched): when the overlay state goes 0 -> 1 (credit
- * taken, game starting) the highlighted choice becomes the mode of that game. */
-#define HMR_OVL_STATE (*(volatile int *)0x56F1E0)
-static int g_menu_ok;        /* the print sites were found as expected and are patched */
-static int g_sel;            /* 0 = UNCENSORED ARCADE, 1 = ARRANGE (highlighted on the title screen) */
-static int g_mode;           /* mode of the game that is running / was last started */
-
-/* font object (this = esi in the overlay): vtable +0x40 = set colour (r, g, b, a; thiscall, callee pops),
- * +0x48 = print (this, text; cdecl) */
-typedef void (__attribute__((thiscall)) *FontColor_t)(void *self, float r, float g, float b, float a);
-typedef void (__attribute__((cdecl)) *FontPrint_t)(void *self, const char *text);
-
-static void font_color(void *f, float r, float g, float b) { ((FontColor_t)(*(void ***)f)[0x40 / 4])(f, r, g, b, 1.0f); }
-static void font_print(void *f, const char *t) { ((FontPrint_t)(*(void ***)f)[0x48 / 4])(f, t); }
-
-/* the two choices, 28 columns like the game's own text, centred about column 13, with a blank line between;
- * "> X <" and gold when picked */
-static void menu_print(void *f)
-{
-    static const char *const LABEL[2] = { "UNCENSORED ARCADE", "ARRANGE MODE" };
-    for (int i = 0; i < 2; i++) {
-        char t[40], l[32];
-        int n, left;
-        snprintf(l, sizeof l, g_sel == i ? "> %s <" : "%s", LABEL[i]);
-        n = (int)strlen(l);
-        left = 13 - n / 2;
-        memset(t, ' ', 28);
-        memcpy(t + left, l, (size_t)n);
-        strcpy(t + 28, i == 0 ? "\n\n" : "\n");
-        if (g_sel == i) font_color(f, 1.0f, 0.78f, 0.12f); else font_color(f, 1.0f, 1.0f, 1.0f);
-        font_print(f, t);
-    }
-    font_color(f, 1.0f, 1.0f, 1.0f);
-}
-
-static void __attribute__((cdecl)) menu_hook_coin(void *f) { menu_print(f); }
-static void __attribute__((cdecl)) menu_hook_free(void *f)
-{
-    font_print(f, (const char *)0x5363D8);       /* "- FREE PLAY -" and its blank line, as before */
-    font_print(f, (const char *)0x5363F8);
-    menu_print(f);
-}
-
-static void mem_write(DWORD addr, const void *src, int len)
-{
-    DWORD old;
-    if (!VirtualProtect((void *)(ULONG_PTR)addr, len, PAGE_EXECUTE_READWRITE, &old)) return;
-    memcpy((void *)(ULONG_PTR)addr, src, len);
-    VirtualProtect((void *)(ULONG_PTR)addr, len, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), (void *)(ULONG_PTR)addr, len);
-}
-
-/* replace "len" bytes at addr (checked against orig) with: push esi; call hook; add esp,4; nops */
-static int hook_site(DWORD addr, const BYTE *orig, int len, void *hook)
-{
-    BYTE code[64];
-    if (memcmp((const void *)(ULONG_PTR)addr, orig, (size_t)len)) return 0;
-    memset(code, 0x90, (size_t)len);
-    code[0] = 0x56;                                           /* push esi */
-    code[1] = 0xE8;                                           /* call rel32 */
-    *(DWORD *)(code + 2) = (DWORD)((ULONG_PTR)hook - (addr + 6));
-    code[6] = 0x83; code[7] = 0xC4; code[8] = 0x04;           /* add esp, 4 */
-    mem_write(addr, code, len);
-    return 1;
-}
-
-/* Arrange mods: in-memory edits of game.exe applied when an ARRANGE game starts and taken back when an
- * UNCENSORED ARCADE game starts. Each entry checks the original bytes first. (No arrange mods yet.) */
-typedef struct { DWORD addr; int len; BYTE orig[8], arrange[8]; } ArrPatch;
-static const ArrPatch ARR_PATCHES[] = { { 0, 0, {0}, {0} } };
-
-static void apply_mode(int arrange)
-{
-    for (const ArrPatch *a = ARR_PATCHES; a->len; a++) {
-        const BYTE *cur = (const BYTE *)(ULONG_PTR)a->addr;
-        const BYTE *want = arrange ? a->arrange : a->orig, *was = arrange ? a->orig : a->arrange;
-        if (!memcmp(cur, want, a->len)) continue;
-        if (memcmp(cur, was, a->len)) { logf_("mode: %08X is not what was expected, left alone\n", (unsigned)a->addr); continue; }
-        mem_write(a->addr, want, a->len);
-    }
-}
-
-static void menu_init(void)
-{
-    static const BYTE COIN[] = { 0x8B,0x06,0x68,0x58,0x64,0x53,0x00,0x56,0xFF,0x50,0x48,0x8B,0x0E,0x68,0x78,0x64,0x53,0x00,0x56,0xFF,0x51,0x48,0x83,0xC4,0x10 };
-    static const BYTE FREE[] = { 0x8B,0x06,0x68,0xD8,0x63,0x53,0x00,0x56,0xFF,0x50,0x48,0x8B,0x0E,0x68,0xF8,0x63,0x53,0x00,0x56,0xFF,0x51,0x48,
-                                 0x8B,0x16,0x68,0x18,0x64,0x53,0x00,0x56,0xFF,0x52,0x48,0x8B,0x06,0x68,0x38,0x64,0x53,0x00,0x56,0xFF,0x50,0x48,0x83,0xC4,0x20 };
-    int a = hook_site(0x4936A0, COIN, sizeof COIN, (void *)menu_hook_coin);
-    int b = hook_site(0x493650, FREE, sizeof FREE, (void *)menu_hook_free);
-    g_menu_ok = a && b;
-    if (!g_menu_ok) logf_("mode select: title text code not as expected (coin %d, free %d)\n", a, b);
-}
-
-/* called on every I/O poll with the directions held by either player */
-static void mode_poll(unsigned held)
-{
-    static unsigned prev;
-    static int prevstate = -1;
-    const unsigned dirs = (1u << IN_UP) | (1u << IN_DOWN) | (1u << IN_LEFT) | (1u << IN_RIGHT);
-    unsigned fresh = (held & dirs) & ~prev;
-    int st;
-
-    if (!g_menu_ok) return;
-    prev = held;
-    st = HMR_OVL_STATE;
-    if (fresh && st == 0) g_sel ^= 1;
-    if (prevstate == 0 && st == 1) {                         /* Start pressed with a credit: the game begins */
-        g_mode = g_sel;
-        apply_mode(g_mode);
-        logf_("mode: %s\n", g_mode ? "ARRANGE" : "UNCENSORED ARCADE");
-    }
-    prevstate = st;
-}
-
-/* ================================================================== */
 /* JVS I/O board emulation                                             */
 /* ================================================================== */
 #define FAKE_COM ((HANDLE)(ULONG_PTR)0x4A565331)   /* "JVS1" */
@@ -563,7 +446,6 @@ static void jvs_request(BYTE node, const BYTE *d, int n)
     if (GetTickCount() - g_joyscan > 3000) { scan_joysticks(); g_joyscan = GetTickCount(); }
     unsigned p0 = read_player(g_swap), p1 = read_player(!g_swap);
     poll_coins(p0, p1);
-    mode_poll(p0 | p1);
 
     while (i < n) {
         BYTE cmd = d[i++];
@@ -1045,6 +927,7 @@ static int rot_blit(IDirect3DDevice8 *dev)
         double pos = u * (swap ? H : W) - 0.5, lim = (swap ? H : W) - 1;
         if (pos < 0) pos = 0; if (pos > lim) pos = lim;
         ci[ox] = (int)pos; cf[ox] = (int)((pos - ci[ox]) * 256.0 + 0.5);
+        if (!g_smooth) cf[ox] = cf[ox] < 128 ? 0 : 256;
     }
     for (int oy = 0; oy < ch; oy++) {
         const double Y = (oy + 0.5) / ch;
@@ -1052,6 +935,7 @@ static int rot_blit(IDirect3DDevice8 *dev)
         double pos = v * (swap ? W : H) - 0.5, lim = (swap ? W : H) - 1;
         if (pos < 0) pos = 0; if (pos > lim) pos = lim;
         ri[oy] = (int)pos; rf[oy] = (int)((pos - ri[oy]) * 256.0 + 0.5);
+        if (!g_smooth) rf[oy] = rf[oy] < 128 ? 0 : 256;
     }
 
     // scanlines at the output's own resolution, smooth for fractional sizes (see scan_overlay)
@@ -1094,6 +978,9 @@ static int rot_blit(IDirect3DDevice8 *dev)
     if (dc) { SetDIBitsToDevice(dc, 0, 0, (DWORD)cw, (DWORD)ch, 0, 0, 0, (UINT)ch, g_rdib, &bi, DIB_RGB_COLORS); ReleaseDC(g_rotwnd, dc); }
     return 1;
 }
+
+static HWND g_smoothwnd;                  /* the game's window when the as-drawn picture is smoothed (Smoothing=1), else NULL */
+static int  g_smoothw, g_smoothh;          /* its client size */
 
 static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
 {
@@ -1144,6 +1031,7 @@ static void make_windowed(D3DPRESENT_PARAMETERS *pp, HWND wnd)
         SetWindowTextA(wnd, "HOMURA");
     }
     g_rotwnd = rot ? wnd : NULL; g_rcw = cw; g_rch = ch; g_rbad = 0;
+    g_smoothwnd = (!rot && g_smooth) ? wnd : NULL; g_smoothw = cw; g_smoothh = ch;
     logf_("d3d: %s %dx%d client, game %dx%d (x%d, rotation %d)\n", borderless ? "borderless" : "windowed", cw, ch, w, h, g_winscale, rot);
 }
 
@@ -1232,6 +1120,94 @@ static void draw_scanlines(IDirect3DDevice8 *dev)
     if (haveVp) IDirect3DDevice8_SetViewport(dev, &oldvp);
 }
 
+/* Smoothing=1 with the picture as drawn: Present stretches it with sharp pixels, so the finished frame is copied into a texture and drawn
+   with linear filtering into a swap chain the size of the window. */
+typedef struct { float x, y, z, rhw, u, v; } PICVERT;
+static IDirect3DSwapChain8 *g_sc;
+static IDirect3DTexture8 *g_tex;
+static int g_gpubad;
+
+static void gpu_release(void)
+{
+    if (g_tex) { IDirect3DTexture8_Release(g_tex); g_tex = NULL; }
+    if (g_sc) { IDirect3DSwapChain8_Release(g_sc); g_sc = NULL; }
+    g_gpubad = 0;
+}
+
+static void gpu_fail(const char *what, HRESULT hr)
+{
+    logf_("video: %s failed (%08lX), the picture stays sharp\n", what, (unsigned long)hr);
+    gpu_release();
+    g_gpubad = 1;
+}
+
+static int gpu_blit(IDirect3DDevice8 *dev)
+{
+    IDirect3DSurface8 *bb = NULL, *ts = NULL, *out = NULL, *oldrt = NULL, *oldz = NULL;
+    D3DSURFACE_DESC sd;
+    D3DVIEWPORT8 oldvp;
+    DWORD block = 0;
+    HRESULT hr;
+    int done = 0;
+    if (!g_smoothwnd || g_gpubad) return 0;
+    if (FAILED(IDirect3DDevice8_GetBackBuffer(dev, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return 0;
+    IDirect3DSurface8_GetDesc(bb, &sd);
+    if (!g_tex) {
+        hr = IDirect3DDevice8_CreateTexture(dev, sd.Width, sd.Height, 1, D3DUSAGE_RENDERTARGET, sd.Format, D3DPOOL_DEFAULT, &g_tex);
+        if (FAILED(hr)) { gpu_fail("CreateTexture", hr); goto end; }
+    }
+    if (!g_sc) {
+        D3DPRESENT_PARAMETERS pp;
+        memset(&pp, 0, sizeof pp);
+        pp.BackBufferWidth = g_smoothw; pp.BackBufferHeight = g_smoothh; pp.BackBufferFormat = sd.Format; pp.BackBufferCount = 1;
+        pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = g_smoothwnd; pp.Windowed = TRUE;
+        hr = IDirect3DDevice8_CreateAdditionalSwapChain(dev, &pp, &g_sc);
+        if (FAILED(hr)) { gpu_fail("CreateAdditionalSwapChain", hr); goto end; }
+    }
+    if (FAILED(hr = IDirect3DTexture8_GetSurfaceLevel(g_tex, 0, &ts)) ||
+        FAILED(hr = IDirect3DDevice8_CopyRects(dev, bb, NULL, 0, ts, NULL))) { gpu_fail("CopyRects", hr); goto end; }
+    if (FAILED(hr = IDirect3DSwapChain8_GetBackBuffer(g_sc, 0, D3DBACKBUFFER_TYPE_MONO, &out))) { gpu_fail("GetBackBuffer", hr); goto end; }
+    if (FAILED(hr = IDirect3DDevice8_CreateStateBlock(dev, D3DSBT_ALL, &block))) { gpu_fail("CreateStateBlock", hr); goto end; }
+    IDirect3DDevice8_GetRenderTarget(dev, &oldrt);
+    IDirect3DDevice8_GetDepthStencilSurface(dev, &oldz);
+    IDirect3DDevice8_GetViewport(dev, &oldvp);
+    if (FAILED(hr = IDirect3DDevice8_SetRenderTarget(dev, out, NULL))) { gpu_fail("SetRenderTarget", hr); goto restore; }
+    IDirect3DDevice8_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
+    if (SUCCEEDED(IDirect3DDevice8_BeginScene(dev))) {
+        const float x1 = (float)g_smoothw - 0.5f, y1 = (float)g_smoothh - 0.5f;
+        const PICVERT q[4] = { { -0.5f, -0.5f, 0, 1, 0, 0 }, { x1, -0.5f, 0, 1, 1, 0 }, { -0.5f, y1, 0, 1, 0, 1 }, { x1, y1, 0, 1, 1, 1 } };
+        static const DWORD RS[][2] = { { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE },
+            { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_LIGHTING, FALSE }, { D3DRS_FOGENABLE, FALSE },
+            { D3DRS_SPECULARENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_COLORWRITEENABLE, 0xF } };
+        for (unsigned i = 0; i < sizeof RS / sizeof RS[0]; i++) IDirect3DDevice8_SetRenderState(dev, (D3DRENDERSTATETYPE)RS[i][0], RS[i][1]);
+        const DWORD filter = D3DTEXF_LINEAR;
+        const DWORD TS[][2] = { { D3DTSS_COLOROP, D3DTOP_SELECTARG1 }, { D3DTSS_COLORARG1, D3DTA_TEXTURE }, { D3DTSS_ALPHAOP, D3DTOP_DISABLE },
+            { D3DTSS_MINFILTER, filter }, { D3DTSS_MAGFILTER, filter }, { D3DTSS_MIPFILTER, D3DTEXF_NONE }, { D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP },
+            { D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP }, { D3DTSS_TEXCOORDINDEX, 0 }, { D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE } };
+        for (unsigned i = 0; i < sizeof TS / sizeof TS[0]; i++) IDirect3DDevice8_SetTextureStageState(dev, 0, (D3DTEXTURESTAGESTATETYPE)TS[i][0], TS[i][1]);
+        IDirect3DDevice8_SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        IDirect3DDevice8_SetPixelShader(dev, 0);
+        IDirect3DDevice8_SetVertexShader(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
+        IDirect3DDevice8_SetTexture(dev, 0, (IDirect3DBaseTexture8 *)g_tex);
+        IDirect3DDevice8_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(PICVERT));
+        IDirect3DDevice8_EndScene(dev);
+        done = 1;
+    }
+restore:
+    IDirect3DDevice8_SetRenderTarget(dev, oldrt, oldz);
+    IDirect3DDevice8_SetViewport(dev, &oldvp);
+    IDirect3DDevice8_ApplyStateBlock(dev, block);
+    IDirect3DDevice8_DeleteStateBlock(dev, block);
+    if (done && FAILED(hr = IDirect3DSwapChain8_Present(g_sc, NULL, NULL, NULL, NULL))) done = 0;
+end:
+    if (oldz) IDirect3DSurface8_Release(oldz);
+    if (oldrt) IDirect3DSurface8_Release(oldrt);
+    if (out) IDirect3DSurface8_Release(out);
+    if (ts) IDirect3DSurface8_Release(ts);
+    if (bb) IDirect3DSurface8_Release(bb);
+    return done;
+}
+
 /* Frame limiter. Windowed Direct3D 8 has no vsync, so the game would run flat out (too fast, one core
  * at 100%). Limit Present() to g_fps: sleep for most of the wait, then yield for the last bit. */
 static void frame_limit(void)
@@ -1252,10 +1228,36 @@ static void frame_limit(void)
     }
 }
 
+/* Countdown bar under the multiplier readout: how much is left of the 300 frames after which the game
+ * takes 1 off. Plain Clear() rectangles on the finished frame. The arguments are upright (480x640)
+ * coordinates; the game draws on its side, so upright (x, y) is back buffer (640 - y, x). */
+static int g_bar;                        /* frames left to show it: set by the score HUD hook */
+
+static void bar_rect(IDirect3DDevice8 *dev, int x0, int y0, int x1, int y1, D3DCOLOR c)
+{
+    D3DRECT r = { 640 - y1, x0, 640 - y0, x1 };
+    IDirect3DDevice8_Clear(dev, 1, &r, D3DCLEAR_TARGET, c, 1.0f, 0);
+}
+
+static void bar_draw(IDirect3DDevice8 *dev)
+{
+    int left;
+    if (g_bar <= 0) return;
+    g_bar--;                                             /* gone when the HUD is no longer drawn */
+    left = 300 - *(volatile int *)0x63EFB4;              /* the multiplier's frame counter */
+    if (left < 0) left = 0;
+    if (left > 300) left = 300;
+    bar_rect(dev, 10, 145, 134, 155, D3DCOLOR_XRGB(0, 0, 0));
+    bar_rect(dev, 11, 146, 133, 154, D3DCOLOR_XRGB(70, 20, 10));
+    if (left) bar_rect(dev, 12, 147, 12 + (120 * left + 299) / 300, 153, D3DCOLOR_XRGB(255, 190, 30));
+}
+
 static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DDevice8 *dev, const RECT *src, const RECT *dst, HWND wnd, const RGNDATA *rgn)
 {
+    bar_draw(dev);
     if (g_rotwnd && rot_blit(dev)) { frame_limit(); return D3D_OK; }       // turned and drawn on the window instead of presenting
     draw_scanlines(dev);
+    if (gpu_blit(dev)) { frame_limit(); return D3D_OK; }
     const HRESULT hr = oPresent(dev, src, dst, wnd, rgn);
     frame_limit();
     return hr;
@@ -1263,6 +1265,7 @@ static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DDevice8 *dev, const RECT *src
 
 static HRESULT STDMETHODCALLTYPE hReset(IDirect3DDevice8 *dev, D3DPRESENT_PARAMETERS *pp)
 {
+    gpu_release();                      // default-pool objects must be gone before a Reset
     make_windowed(pp, pp->hDeviceWindow);
     return oReset(dev, pp);
 }
@@ -1378,6 +1381,86 @@ static VOID WINAPI hExitProcess(UINT code)
         if (!hook_iat(exe, dll, #name, (void *)h##name, NULL)) logf_("hook %s!%s: not found\n", dll, #name); \
     } while (0)
 
+/* ================================================================== */
+/* Multiplier readout                                                   */
+/* ================================================================== */
+/* While a multiplier is up, the shim prints it under the life icons. The game's score HUD (0x4A38B0, called once a frame from 0x4A4E5B) is called first, then the
+ * number is printed; it is drawn right after the HUD's own font. game.exe on disk is untouched. */
+typedef void (__attribute__((thiscall)) *Hud_t)(void *hud);
+typedef void (__attribute__((thiscall)) *FontPos_t)(void *self, float x, float y, float z);
+typedef void (__attribute__((thiscall)) *FontColor_t)(void *self, float r, float g, float b, float a);
+typedef void (__attribute__((cdecl)) *FontPrint_t)(void *self, const char *fmt, ...);
+#define HMR_MULT     (*(volatile int *)0x63EFC4)
+
+typedef void (__attribute__((thiscall)) *FontInit_t)(void *self);
+typedef void (__attribute__((thiscall)) *FontSheet_t)(void *self, const void *sheet, int arg);
+
+/* "xN" in the graphics of the pop-ups shown over killed enemies (their draw is 0x48BB70): a font object of
+ * the same class, the same three glyph sizes (up to 4, up to 9, above) and tint; ':' is the "x" glyph */
+static DWORD g_mfont[0x200 / 4];
+static int g_mshow;                      /* the "xN" is up: draw it */
+
+/* The print calls only fill a font's buffer; the game draws it later with the font's vtable +0x18. The HUD
+ * font gets a copy of its vtable with that one entry wrapped, so the "xN" is drawn right after it. */
+static void *g_orig_draw, *g_hudvt[32];
+static void __attribute__((thiscall)) hudfont_draw(void *self)
+{
+    ((FontInit_t)g_orig_draw)(self);
+    if (g_mshow) ((FontInit_t)(*(void ***)g_mfont)[0x18 / 4])(g_mfont);
+}
+static void hudfont_wrap(void *font)
+{
+    void **vt = *(void ***)font;
+    if (vt == g_hudvt) return;
+    memcpy(g_hudvt, vt, 24 * sizeof *vt);
+    g_orig_draw = vt[0x18 / 4];
+    g_hudvt[0x18 / 4] = (void *)hudfont_draw;
+    *(void ***)font = g_hudvt;
+}
+
+static void mult_print(int mult, float x, float y)
+{
+    void *font = g_mfont;
+    static int made;
+    const void *sheet = (const void *)(ULONG_PTR)(0x56A518 + 16 * (mult <= 4 ? 0 : mult <= 9 ? 1 : 2));
+    void **vt;
+
+    if (!made) { ((FontInit_t)0x485770)(font); made = 1; }
+    vt = *(void ***)font;
+    ((FontSheet_t)vt[0x1C / 4])(font, sheet, 0x10);
+    ((FontColor_t)vt[0x40 / 4])(font, 1.0f, 0.85f, 0.0f, 1.0f);
+    ((FontPos_t)vt[0x2C / 4])(font, x, y, 0.0f);
+    ((FontPrint_t)vt[0x44 / 4])(font, ":%d", mult);
+}
+
+static void __attribute__((thiscall)) hud_hook(void *hud)
+{
+    int mult = HMR_MULT;
+    void *font = (char *)hud + 0x1BC;
+
+    ((Hud_t)0x4A38B0)(hud);
+    g_mshow = mult > 0;
+    g_bar = g_mshow ? 2 : 0;
+    if (!g_mshow) return;
+    hudfont_wrap(font);
+    mult_print(mult, -230.0f, -222.0f);
+}
+
+static void hud_init(void)
+{
+    BYTE *site = (BYTE *)0x4A4E5B;
+    DWORD old, rel;
+    if (site[0] != 0xE8 || *(DWORD *)(site + 1) != (DWORD)(0x4A38B0 - 0x4A4E60)) {
+        logf_("hud: the score HUD call is not as expected, no multiplier readout\n");
+        return;
+    }
+    rel = (DWORD)((ULONG_PTR)hud_hook - 0x4A4E60);
+    if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) return;
+    memcpy(site + 1, &rel, 4);
+    VirtualProtect(site + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+}
+
 static void install(void)
 {
     HMODULE exe = GetModuleHandleA(NULL);
@@ -1400,16 +1483,16 @@ static void install(void)
     }
     g_windowed = ini_int("Video", "Windowed", 1);
     g_exclusive = !g_windowed && ini_int("Video", "Exclusive", 0) != 0;
-    g_rot = ini_int("Video", "Rotation", 0);
-    if (g_rot != 0 && g_rot != 90 && g_rot != 180 && g_rot != 270) { logf_("rotation: %d is not 0, 90, 180 or 270, rotation is off\n", g_rot); g_rot = 0; }
+    g_rot = ini_int("Video", "TateMode", 1) ? 0 : 90;     /* 0 = turned upright, 1 = as drawn, for a turned monitor */
     g_winscale = ini_int("Video", "WindowScale", 1);
+    g_smooth   = ini_int("Video", "Smoothing", 0) != 0;
     g_logjvs   = ini_int("Debug", "LogJVS", 0);
     g_forcetest = ini_int("Debug", "ForceTest", 0);
     g_testen   = ini_int("Game", "TestMenuLanguage", 1) != 0;
     g_swap     = ini_int("Pad", "SwapPlayers", 0) ? 1 : 0;
     g_fps      = ini_int("Video", "FrameRate", 60);
     g_scan     = ini_int("Video", "Scanlines", 0);
-    g_scan_str = ini_int("Video", "ScanlineStrength", 40);
+    g_scan_str = ini_int("Video", "ScanlineStrength", 50);
     g_scan_gap = ini_float("Video", "ScanlineSpacing", 2.0);
     g_scan_thick = ini_float("Video", "ScanlineThickness", 1.0);
     g_scan_vert = ini_int("Video", "ScanlineDirection", 0) != 0;
@@ -1427,6 +1510,7 @@ static void install(void)
     timeBeginPeriod(1);          /* 1 ms timer: Sleep(1) really sleeps 1 ms, not up to 15, for input polling and the frame limiter */
     g_gamepid  = GetCurrentProcessId();
     load_input_config();
+    hud_init();
     /* joystick scan is deferred to the first input poll: WinMM joy* calls are not safe under the loader lock in DllMain */
     g_joyid[0] = g_joyid[1] = (UINT)-1; g_joyscan = GetTickCount() - 10000;
     logf_("homura_shim: dir %s, save %s, windowed %d, exclusive %d\n", g_dir, g_savedir, g_windowed, g_exclusive);
@@ -1451,7 +1535,6 @@ static void install(void)
     HOOK("USER32.dll", PostMessageA);
     HOOK("KERNEL32.dll", ExitProcess);
     HOOK("d3d8.dll", Direct3DCreate8);
-    menu_init();
 }
 
 /* ================================================================== */
